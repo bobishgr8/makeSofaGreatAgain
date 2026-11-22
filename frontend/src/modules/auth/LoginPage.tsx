@@ -6,7 +6,7 @@ import { auth, googleProvider } from "../../common/firebase";
 
 import Button from "../../common/components/Button";
 import FormField from "../../common/components/FormField";
-const API_URL = import.meta.env.VITE_API_URL;
+import { API_URL } from "../../common/api";
 
 type UserRole = "donor" | "social_worker" | "admin";
 
@@ -30,6 +30,7 @@ export default function LoginPage() {
     const idToken = await user.getIdToken();
 
     const response = await fetch(`${API_URL}/auth/set-role`, {
+      credentials: "include", // site-lock cookie (backend/app/site_lock.py)
       method: "POST",
       headers: {
         "Content-Type": "application/json",

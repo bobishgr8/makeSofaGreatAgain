@@ -426,8 +426,8 @@ export default function AdminDashboard() {
 
         <p>
           Enable or hide form questions for donors at
-          runtime. Changes are stored locally in your
-          browser.
+          runtime. Changes apply to every donor straight
+          away.
         </p>
 
         <div className="form-toggle-list form-toggle-list-fullwidth">
