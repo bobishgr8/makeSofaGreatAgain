@@ -262,6 +262,37 @@ class FurnitureApiTests(unittest.TestCase):
         finally:
             self.app.config["INTERNAL_SCHEDULER_TOKEN"] = None
 
+    def test_whois_tells_the_bot_who_is_messaging(self):
+        from unittest import mock
+
+        def whois(phone, secret="bot-secret"):
+            response = self.client.post(
+                "/api/internal/whois", json={"phone": phone}, headers={"X-Internal-Secret": secret}
+            )
+            return response.status_code, json.loads(response.data)
+
+        self.app.config["WHATSAPP_BOT_SECRET"] = None
+        self.assertEqual(self.client.post("/api/internal/whois", json={}).status_code, 404)
+        self.app.config["WHATSAPP_BOT_SECRET"] = "bot-secret"
+        try:
+            self.assertEqual(whois("6591234567", secret="wrong")[0], 401)
+            self.client.patch(
+                "/api/donors/me", json={"displayName": "Ann", "phone": "+65 9876 5432"},
+                headers=self.owner(),
+            )
+            # An older profile saved before phoneDigits existed.
+            self.db.collection("donorProfiles").document("donor-2").set(
+                {"displayName": "Bob", "phone": "8765 4321"}
+            )
+            self.set_profile(self.sw())  # whatsapp 6591234567
+            with mock.patch("app.internal._auth_name", return_value="Sarah"):
+                self.assertEqual(whois("6598765432"), (200, {"role": "donor", "name": "Ann"}))
+                self.assertEqual(whois("6587654321"), (200, {"role": "donor", "name": "Bob"}))
+                self.assertEqual(whois("6591234567"), (200, {"role": "social_worker", "name": "Sarah"}))
+                self.assertEqual(whois("6580000000"), (200, {"role": None, "name": None}))
+        finally:
+            self.app.config["WHATSAPP_BOT_SECRET"] = None
+
     # ---------- State 2: matching ----------
 
     def admin(self):
@@ -788,6 +819,25 @@ class FurnitureApiTests(unittest.TestCase):
         self.assertEqual(third, {"sent": 0, "skipped": 0, "failed": 0, "retrying": 0})
         self.assertTrue(all(phone == "6598765432" for phone, _ in sent))
         self.assertTrue(any("Sunrise Charity" in text and item["id"] in text for _, text in sent))
+
+    def test_numbers_not_on_whatsapp_are_skipped_not_retried(self):
+        from datetime import datetime, timezone
+
+        from app import notifications
+        from app.whatsapp import NOT_ON_WHATSAPP
+
+        self.client.patch(
+            "/api/donors/me", json={"phone": "+65 9876 5432", "consent": {"contactAllowed": True}},
+            headers=self.owner(),
+        )
+        self.create()  # queues "submitted"
+        with self.app.app_context():
+            counts = notifications.send_pending(
+                self.db, datetime.now(timezone.utc), lambda phone, text: NOT_ON_WHATSAPP
+            )
+        self.assertEqual((counts["sent"], counts["skipped"], counts["retrying"]), (0, 1, 0))
+        entry = self.db.collection("notificationsOutbox").get()[0].to_dict()
+        self.assertEqual(entry["skipped"], NOT_ON_WHATSAPP)
 
     def test_outbox_respects_missing_consent_and_phone(self):
         from datetime import datetime, timezone

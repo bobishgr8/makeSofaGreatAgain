@@ -76,7 +76,7 @@ def send_thank_you(item_id):
             db.collection(lifecycle.OUTBOX).document(),
             lifecycle.outbox_entry(
                 "thank_you", item_id, item.get("donorId"), now,
-                toRole="donor", organisation=match.get("organisation"),
+                toRole="donor", organisation=match.get("organisation"), note=message,
             ),
         )
 

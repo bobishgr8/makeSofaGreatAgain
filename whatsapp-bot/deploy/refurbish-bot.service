@@ -1,0 +1,20 @@
+# systemd unit for the WhatsApp bot on a Linux VM (see "Hosting on a VM" in
+# ../README.md). Install with:
+#   sudo cp /opt/refurbish-bot/deploy/refurbish-bot.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now refurbish-bot
+# Logs: journalctl -u refurbish-bot -f
+
+[Unit]
+Description=Refurbish WhatsApp bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=refurbish
+WorkingDirectory=/opt/refurbish-bot
+ExecStart=/usr/bin/node --env-file=.env index.js
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

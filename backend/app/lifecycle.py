@@ -571,7 +571,9 @@ def _effect_leave_waitlist(item, user, payload, ctx, now):
 
 
 def _effect_connect(item, user, payload, ctx, now):
-    return _match_with(item, connectedAt=now), None, _others(item, user), _case_id(item), None
+    # The donor (who acted) also gets the Figma's next-steps confirmation.
+    notify = [*_others(item, user), *([item["donorId"]] if item.get("donorId") else [])]
+    return _match_with(item, connectedAt=now), None, list(dict.fromkeys(notify)), _case_id(item), None
 
 
 def _effect_back_to_pool(item, user, payload, ctx, now):

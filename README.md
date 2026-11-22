@@ -108,6 +108,9 @@ GET                /api/thank-you-notes
 GET                /api/admin/stats
 POST               /api/admin/run-jobs
 POST               /api/internal/run-jobs              (X-Internal-Token)
+POST               /api/internal/whois                 (X-Internal-Secret, for the WhatsApp bot)
+GET                /api/site/status
+POST               /api/site/unlock | /api/site/lock   (site password, when SITE_PASSWORD is set)
 ```
 
 Matching ranks the available furniture for one case on what drives logistics cost: lift access (yes/no at pickup and at delivery), proximity (km between neighbourhood centres), dimensions (the item must fit the space the case describes) and urgency (days left before the donor's delivery date). Weights depend on the item: the bulkier it is (by category and size), the more lift access counts and the less distance does. `backend/app/scoring.py` holds the score; `lifecycle.ineligible_reason` is the one definition of which items a case can take. Suggestions are computed on each request and never stored.

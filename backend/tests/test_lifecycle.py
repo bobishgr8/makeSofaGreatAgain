@@ -244,14 +244,16 @@ class MatchedTests(unittest.TestCase):
             ctx(case=case(fulfilment={"sofa": "item-1"})) if context is None else context,
         )
 
-    def test_connect_keeps_the_status_and_tells_the_social_worker(self):
+    def test_connect_keeps_the_status_and_tells_both_parties(self):
         decision = self.decide("connect", OWNER)
         self.assertEqual(decision.to, "matched")
         self.assertNotIn("status", decision.item_updates)
         self.assertEqual(decision.item_updates["activeMatch"]["connectedAt"], NOW)
         self.assertEqual(decision.item_updates["activeMatch"]["caseId"], "case-1")
         self.assertIsNone(decision.case_updates)
-        self.assertEqual(decision.notify_uids, [SOCIAL_WORKER["uid"]])
+        # The social worker hears the donor wants to connect; the donor gets
+        # the next-steps confirmation (Figma).
+        self.assertEqual(decision.notify_uids, [SOCIAL_WORKER["uid"], OWNER["uid"]])
 
     def test_connect_twice_conflicts(self):
         with self.assertRaises(LifecycleError) as caught:

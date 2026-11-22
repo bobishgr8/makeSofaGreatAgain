@@ -8,6 +8,7 @@ from app.notifications import (  # noqa: E402
     DONOR_MESSAGES,
     SOCIAL_WORKER_MESSAGES,
     compose,
+    image_for,
     normalise_phone,
 )
 
@@ -37,8 +38,38 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn("/donor/", text)
 
     def test_unknown_or_wrong_audience_has_no_message(self):
-        self.assertIsNone(compose(entry("connect"), ITEM, True, ORIGIN))
         self.assertIsNone(compose(entry("no_such_event"), ITEM, True, ORIGIN))
+        self.assertIsNone(compose(entry("propose_logistics"), ITEM, True, ORIGIN))
+
+    def test_donor_gets_next_steps_after_connecting(self):
+        text = compose(entry("connect"), ITEM, True, ORIGIN)
+        self.assertIn("Sunrise Charity", text)
+        self.assertIn(f"{ORIGIN}/donor/furniture/item-1", text)
+
+    def test_connect_notifies_the_donor_too(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime(2026, 11, 21, 2, 0, tzinfo=timezone.utc)
+        item = {**ITEM, "status": "matched", "category": "sofa",
+                "activeMatch": {**ITEM["activeMatch"], "caseId": "case-1",
+                                "connectBy": now + timedelta(days=1), "connectedAt": None}}
+        decision = lifecycle.decide(item, "connect", {"uid": "donor-1", "role": "donor"},
+                                    {"expected_status": "matched"}, now, {})
+        self.assertEqual(sorted(decision.notify_uids), ["donor-1", "sw-1"])
+
+    def test_thank_you_quotes_the_note(self):
+        text = compose(entry("thank_you", note="The sofa made our home cosy"), ITEM, True, ORIGIN)
+        self.assertIn("“The sofa made our home cosy”", text)
+        self.assertNotIn("“", compose(entry("thank_you"), ITEM, True, ORIGIN))
+
+    def test_match_message_carries_the_main_photo(self):
+        item = {**ITEM, "photos": [{"url": "https://a/1.jpg"}, {"url": "https://a/2.jpg", "isPrimary": True}]}
+        self.assertEqual(image_for(entry("accept_match"), item, True), "https://a/2.jpg")
+        self.assertEqual(image_for(entry("accept_match"), {**ITEM, "photos": [{"url": "https://a/1.jpg"}]}, True),
+                         "https://a/1.jpg")
+        self.assertIsNone(image_for(entry("accept_match"), ITEM, True))  # no photos
+        self.assertIsNone(image_for(entry("approve"), item, True))
+        self.assertIsNone(image_for(entry("accept_match", toUid="sw-1"), item, False))
 
     def test_prewritten_text_is_sent_as_is(self):
         self.assertEqual(compose(entry("weekly_summary", text="Hello"), None, False, ORIGIN), "Hello")
@@ -93,7 +124,7 @@ class ComposeTests(unittest.TestCase):
 
     def test_templates_only_use_known_fields(self):
         for template in [*DONOR_MESSAGES.values(), *SOCIAL_WORKER_MESSAGES.values()]:
-            template.format(title="t", org="o", link="l", thanks="h")
+            template.format(title="t", org="o", link="l", thanks="h", quote="q")
 
 
 class PhoneTests(unittest.TestCase):

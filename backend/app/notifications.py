@@ -15,6 +15,7 @@ import logging
 import re
 
 from . import lifecycle
+from .whatsapp import NOT_ON_WHATSAPP
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,14 @@ DONOR_MESSAGES = {
         "community members in need.\n\n"
         "Please connect with the social worker within 5 days, or the match closes: {link}"
     ),
+    # Figma: the donor's confirmation after "Connect with social worker".
+    "connect": (
+        "Thanks for connecting with the social worker from {org}! 🤝\n"
+        "Next steps:\n"
+        "• Discuss your expected delivery with the social worker\n"
+        "• Confirm the {title} fits what the household needs\n\n"
+        "When you are ready, arrange the delivery here: {link}"
+    ),
     "release_match": (
         "The social worker has released your {title}, so it is back in the pool. "
         "We will let you know when there is a new match.\n\n{link}"
@@ -78,8 +87,8 @@ DONOR_MESSAGES = {
     ),
     "thank_you": (
         "You received a thank-you note! 💚\n"
-        "A family supported by {org} has sent you a note for your {title}.\n\n"
-        "Read it here: {thanks}"
+        "A family supported by {org} has sent you a note for your {title}.{quote}\n\n"
+        "Read all your notes here: {thanks}"
     ),
 }
 
@@ -163,7 +172,21 @@ def compose(entry, item, recipient_is_donor, web_origin):
         org=lifecycle.active_match(item).get("organisation") or entry.get("organisation") or "a social worker",
         link=link,
         thanks=f"{origin}/thanks",
+        quote=f'\n\n“{entry["note"]}”' if entry.get("note") else "",
     )
+
+
+# Messages that carry the item's main photo, as in the Figma match card.
+PHOTO_MESSAGES = {"accept_match", "waitlist_promoted"}
+
+
+def image_for(entry, item, recipient_is_donor):
+    """The photo URL to send with a message, or None."""
+    if not recipient_is_donor or entry.get("type") not in PHOTO_MESSAGES:
+        return None
+    photos = [photo for photo in (item or {}).get("photos") or [] if isinstance(photo, dict) and photo.get("url")]
+    primary = next((photo for photo in photos if photo.get("isPrimary")), photos[0] if photos else None)
+    return primary["url"] if primary else None
 
 
 def _phone_for(db, uid, recipient_is_donor):
@@ -184,8 +207,9 @@ def _phone_for(db, uid, recipient_is_donor):
 
 
 def send_pending(db, now, send):
-    """Send unsent outbox entries. ``send(phone, text)`` returns True when the bot
-    accepted the message. Returns counts for the job summary."""
+    """Send unsent outbox entries. ``send(phone, text)`` (or ``send(phone, text,
+    image=url)`` for messages with a photo) returns True when the bot accepted
+    the message. Returns counts for the job summary."""
     counts = {"sent": 0, "skipped": 0, "failed": 0, "retrying": 0}
     pending = list(db.collection(OUTBOX).where("sentAt", "==", None).limit(BATCH_SIZE).stream())
     pending.sort(key=lambda snapshot: (snapshot.to_dict() or {}).get("createdAt") or now)
@@ -213,7 +237,13 @@ def send_pending(db, now, send):
             counts["skipped"] += 1
             continue
 
-        if send(phone, text):
+        image = image_for(entry, item, recipient_is_donor)
+        result = send(phone, text, image=image) if image else send(phone, text)
+        if result == NOT_ON_WHATSAPP:
+            reference.update({"sentAt": now, "skipped": NOT_ON_WHATSAPP})
+            counts["skipped"] += 1
+            continue
+        if result is True:
             reference.update({"sentAt": now, "channel": "whatsapp"})
             counts["sent"] += 1
             continue

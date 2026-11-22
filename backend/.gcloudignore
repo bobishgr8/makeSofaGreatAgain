@@ -1,0 +1,10 @@
+# What `gcloud run deploy --source backend` must NOT upload.
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+tests/
+scripts/
+*.json
