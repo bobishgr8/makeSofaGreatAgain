@@ -23,10 +23,14 @@ COLLECTION = lifecycle.COLLECTION
 # "status" is deliberately absent: only lifecycle.py changes it.
 CREATE_FIELDS = {
     "title", "category", "subcategory", "brand", "modelNumber", "details", "description", "condition",
-    "conditionNotes", "dimensionsCm", "quantity", "photos", "location",
+    "conditionNotes", "dimensionsCm", "dimensionsApproximate", "quantity", "photos", "location",
     "collection", "safety", "expectedDeliveryDate",
 }
-EDITABLE = {"title", "condition", "conditionNotes", "dimensionsCm", "expectedDeliveryDate"}
+EDITABLE = {
+    "title", "condition", "conditionNotes", "dimensionsCm", "dimensionsApproximate", "expectedDeliveryDate",
+    # The per-category answers, so a donor can answer a clarification (SC-19).
+    "details",
+}
 PICKUP_ADDRESS_MAX_LEN = 200
 # The collect-by date must be at least this many days away (PRD EPIC 1).
 # Mirrors MIN_COLLECTION_DAYS in frontend/src/common/donationSpec.ts.
@@ -142,7 +146,7 @@ def create_furniture():
     if data.get("deliveryCostAcknowledged") is not True:
         abort(400, description="Please confirm you will cover the delivery cost")
     item = public_patch(data, CREATE_FIELDS)
-    errors = validate_furniture(item)
+    errors = validate_furniture(item, creating=True)
     if errors:
         abort(400, description="; ".join(errors))
     item["expectedDeliveryDate"] = _validated_delivery_date(data["expectedDeliveryDate"])

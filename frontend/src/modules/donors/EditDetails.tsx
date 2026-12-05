@@ -145,6 +145,11 @@ export default function EditDetails() {
             ))}
           </select>
         </FormField>
+        {CONDITION_OPTIONS.find((option) => option.value === draft.condition) && (
+          <p className="muted-text">
+            {CONDITION_OPTIONS.find((option) => option.value === draft.condition)?.definition}
+          </p>
+        )}
 
         <FormField label="Honest condition note">
           <textarea value={draft.conditionNotes} onChange={(e) => update("conditionNotes", e.target.value)} />

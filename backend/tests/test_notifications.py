@@ -43,6 +43,13 @@ class ComposeTests(unittest.TestCase):
     def test_prewritten_text_is_sent_as_is(self):
         self.assertEqual(compose(entry("weekly_summary", text="Hello"), None, False, ORIGIN), "Hello")
 
+    def test_swap_messages(self):
+        for kind in ("request_swap", "accept_swap", "decline_swap", "lapse_swap"):
+            text = compose({"type": kind}, {"title": "Sofa"}, False, "https://x")
+            self.assertIn("Sofa", text)
+        donor = compose({"type": "accept_swap"}, {"title": "Sofa"}, True, "https://x")
+        self.assertIn("Sofa", donor)
+
     def test_every_lifecycle_notification_has_wording(self):
         """Run every transition as every role allowed to make it, and check each
         person it notifies (other than the actor) gets a message."""
@@ -60,10 +67,16 @@ class ComposeTests(unittest.TestCase):
         payload = {
             "reason": "Plans changed", "caseId": "case-1", "provider": "Ninja Van",
             "pickupAddress": "1 Road", "deliveryAddress": "2 Road", "deliveryDate": "2026-12-01",
+            # The bare sofa below raises review questions (rules.py); confirmed here.
+            "reviewConfirmed": True,
         }
         for (status, action), rule in lifecycle.TRANSITIONS.items():
-            if action in ("join_waitlist", "leave_waitlist"):
-                continue  # they notify nobody; settle_waitlist's messages are checked below
+            if action in ("join_waitlist", "leave_waitlist", "review_condition"):
+                # They notify nobody (an admin's condition sign-off changes no
+                # status); settle_waitlist's messages are checked below.
+                continue
+            if action in ("request_swap", "accept_swap", "decline_swap", "lapse_swap"):
+                continue  # need an open swap request; see test_swap_messages
             match = {
                 "caseId": "case-1", "socialWorkerId": "sw-1", "organisation": "Sunrise Charity",
                 "connectBy": now - timedelta(hours=1),
@@ -93,7 +106,7 @@ class ComposeTests(unittest.TestCase):
 
     def test_templates_only_use_known_fields(self):
         for template in [*DONOR_MESSAGES.values(), *SOCIAL_WORKER_MESSAGES.values()]:
-            template.format(title="t", org="o", link="l", thanks="h")
+            template.format(title="t", org="o", link="l", thanks="h", question="q")
 
 
 class PhoneTests(unittest.TestCase):

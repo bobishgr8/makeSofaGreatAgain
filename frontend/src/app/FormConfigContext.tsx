@@ -14,6 +14,7 @@ import {
   defaultNeighbourhoods,
   type CategoryLabels,
 } from "../common/config";
+import { CONDITION_OPTIONS } from "../common/donationSpec";
 
 // The pick-up address and expected delivery date drive the donation's lifecycle
 // (status page, expiry), and the PRD requires the postal code, the item's
@@ -25,7 +26,14 @@ type AlwaysShownField =
   | "brand"
   | "modelNumber"
   | "details"
-  | "deliveryCostAcknowledged";
+  | "deliveryCostAcknowledged"
+  // The matcher relies on these (backend/app/rules.py), so they can't be hidden.
+  // The precision question shows with the dimensions.
+  | "dimensionsApproximate"
+  | "availableFrom"
+  | "availableFromDate"
+  // Required on every new listing (backend/app/validation.py, Step E).
+  | "needsRepair";
 type FormFieldKey = Exclude<keyof Draft, AlwaysShownField> | "photos";
 
 export type FormConfig = Record<FormFieldKey, boolean>;
@@ -66,6 +74,19 @@ export type LogisticsEstimate = {
   timing: string;
 };
 
+// The "Yes" follow-ups on the bed / sofa stains question
+// (backend/app/rules.py CONDITION_ISSUES). "minor" passes with a note on the
+// card; "review" needs an admin to sign off before anyone can request it.
+export type ConditionIssueOption = {
+  value: string;
+  label: string;
+  short: string;
+  kind: "minor" | "review";
+};
+export type Option = { value: string; label: string };
+// The condition scale (backend/app/scoring.py CONDITIONS).
+export type ConditionOption = { value: string; label: string; definition: string };
+
 type ServerFormConfig = {
   categoryLabels?: CategoryLabels;
   neighbourhoods?: string[];
@@ -73,6 +94,10 @@ type ServerFormConfig = {
   formFields?: Partial<FormConfig>;
   logisticsEstimates?: LogisticsEstimate[];
   helpWhatsapp?: string;
+  conditionIssues?: ConditionIssueOption[];
+  conditionIssueTextMax?: number;
+  conditionOptions?: ConditionOption[];
+  pestTreatment?: Option[];
 };
 
 type FormConfigContextValue = {
@@ -89,6 +114,10 @@ type FormConfigContextValue = {
   logisticsEstimates: LogisticsEstimate[];
   // The team's WhatsApp number for the Help page; "" when not configured.
   helpWhatsapp: string;
+  conditionIssues: ConditionIssueOption[];
+  conditionIssueTextMax: number;
+  conditionOptions: ConditionOption[];
+  pestTreatment: Option[];
   configLoading: boolean;
 };
 
@@ -107,6 +136,11 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
   );
   const [logisticsEstimates, setLogisticsEstimates] = useState<LogisticsEstimate[]>([]);
   const [helpWhatsapp, setHelpWhatsapp] = useState("");
+  const [conditionIssues, setConditionIssues] = useState<ConditionIssueOption[]>([]);
+  const [conditionIssueTextMax, setConditionIssueTextMax] = useState(300);
+  // The built-in copy until the server's arrives (common/donationSpec.ts).
+  const [conditionOptions, setConditionOptions] = useState<ConditionOption[]>([...CONDITION_OPTIONS]);
+  const [pestTreatment, setPestTreatment] = useState<Option[]>([]);
   const [configLoading, setConfigLoading] = useState(true);
 
   useEffect(() => {
@@ -116,6 +150,10 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
       .then((data) => {
         if (!mounted) return;
         if (data.helpWhatsapp) setHelpWhatsapp(data.helpWhatsapp);
+        if (data.conditionIssues) setConditionIssues(data.conditionIssues);
+        if (data.conditionIssueTextMax) setConditionIssueTextMax(data.conditionIssueTextMax);
+        if (data.conditionOptions?.length) setConditionOptions(data.conditionOptions);
+        if (data.pestTreatment) setPestTreatment(data.pestTreatment);
         if (data.categoryLabels) setCategoryLabels(data.categoryLabels);
         if (data.neighbourhoods) setNeighbourhoods(data.neighbourhoods);
         if (data.initialDraft) setInitialDraft(data.initialDraft);
@@ -167,6 +205,10 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
         initialDraft,
         logisticsEstimates,
         helpWhatsapp,
+        conditionIssues,
+        conditionIssueTextMax,
+        conditionOptions,
+        pestTreatment,
         configLoading,
       }}
     >

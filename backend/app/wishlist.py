@@ -3,7 +3,8 @@
 scoring.py is.
 """
 
-PRIORITY_RANK = {"urgent": 0, "high": 1, "standard": 2}
+from .scoring import PRIORITY_RANK
+
 MAX_WISHLIST_ITEMS = 60
 
 

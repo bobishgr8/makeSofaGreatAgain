@@ -1,3 +1,4 @@
+import { ReportedIssue } from "../../common/conditionIssues";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../../common/api";
@@ -103,6 +104,7 @@ export default function FurnitureDetailsPage() {
         {itemFacts(item).map((fact) => (
           <DetailRow key={fact.label} label={fact.label} value={fact.value} />
         ))}
+        <ReportedIssue item={item} />
       </section>
 
       <section className="furniture-details-section">
@@ -178,20 +180,12 @@ export default function FurnitureDetailsPage() {
 
         <DetailRow
           label="Pet household"
-          value={
-            item.safety?.petHousehold
-              ? "Yes"
-              : "No"
-          }
+          value={environmentLabel(item.safety?.petHousehold)}
         />
 
         <DetailRow
           label="Smoking household"
-          value={
-            item.safety?.smokingHousehold
-              ? "Yes"
-              : "No"
-          }
+          value={environmentLabel(item.safety?.smokingHousehold)}
         />
       </section>
     </main>
@@ -213,4 +207,10 @@ function DetailRow({
       <strong>{value}</strong>
     </div>
   );
+}
+// "yes" / "no" from today's form; an old tick box only ever meant a yes.
+function environmentLabel(value: "yes" | "no" | boolean | null | undefined) {
+  if (value === "yes" || value === true) return "Yes";
+  if (value === "no") return "No";
+  return "Not stated";
 }

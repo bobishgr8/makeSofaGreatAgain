@@ -28,8 +28,16 @@ export type Draft = {
   whatsapp: string;
   safeToUse: boolean;
   offeredFree: boolean;
-  petHousehold: boolean;
-  smokingHousehold: boolean;
+  // "yes" / "no"; "" until answered. Never defaults to "no".
+  petHousehold: "" | "yes" | "no";
+  // "Does it need any repair before use?" (sent as details.needsRepair). "" until answered.
+  needsRepair: "" | "yes" | "no";
+  smokingHousehold: "" | "yes" | "no";
+  // Were the measurements taken exactly or estimated? "" until answered.
+  dimensionsApproximate: "" | "exact" | "approximate";
+  // When the item can be handed over: now, a later date, or not sure.
+  availableFrom: "now" | "date" | "not_sure";
+  availableFromDate: string;
   contactConsent: boolean;
   deliveryCostAcknowledged: boolean;
 };

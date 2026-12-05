@@ -66,8 +66,9 @@ class FurnitureApiTests(unittest.TestCase):
         body = {
             "title": "Samsung 8kg Washing Machine",
             "category": "storage",
-            "condition": "good",
+            "condition": "lightly_used",
             "conditionNotes": "Works well",
+            "details": {"needsRepair": "No"},
             "dimensionsCm": {"height": 85, "width": 60, "depth": 55},
             "location": {"city": "ReFurbish", "district": "Tampines"},
             "collection": {"floor": 3, "hasLift": True},
@@ -109,7 +110,7 @@ class FurnitureApiTests(unittest.TestCase):
         response = self.client.post(
             "/api/furniture",
             json={
-                "title": "Chair", "category": "chair", "condition": "good",
+                "title": "Chair", "category": "chair", "condition": "lightly_used",
                 "location": {"district": "Bedok"}, "collection": {"floor": 1},
                 "pickupAddress": "1 Bedok Road", "expectedDeliveryDate": "2020-01-01",
             },
@@ -363,7 +364,7 @@ class FurnitureApiTests(unittest.TestCase):
         self.set_profile(self.sw("sw-2"))
         other_case = self.create_case(self.sw("sw-2"))
         taken = self.request_item(item["id"], other_case["id"], self.sw("sw-2"))
-        self.assertEqual(taken.status_code, 404)  # no longer visible to them
+        self.assertEqual(taken.status_code, 409)  # held for someone else: a conflict
         self.assertNotIn("fulfilment", self.stored_case(other_case["id"]))
         requests = [h for h in self.history(item["id"]) if h.to_dict()["action"] == "accept_match"]
         self.assertEqual(len(requests), 1)
@@ -408,14 +409,13 @@ class FurnitureApiTests(unittest.TestCase):
 
         ranked = self.suggestions(case["id"], self.sw())
         ids = [s["furniture"]["id"] for s in ranked]
-        # "Too big" does not fit the storage space, so it comes last as a weak
-        # match; a chair is not storage, so it is not suggested at all.
-        self.assertEqual(ids, [near["id"], far["id"], too_big["id"]])
-        self.assertEqual([s["weak"] for s in ranked], [False, False, True])
-        self.assertIn("Too big for the space: 150×120 cm vs 100×100 cm", ranked[2]["reasons"])
+        # "Too big" does not fit the storage space and a chair is not storage:
+        # neither is suggested.
+        self.assertEqual(ids, [near["id"], far["id"]])
+        self.assertNotIn(too_big["id"], ids)
         self.assertNotIn(chair["id"], ids)
         self.assertFalse(ranked[0]["weak"])
-        self.assertEqual(ranked[0]["fit"] + ranked[0]["feasibility"], ranked[0]["score"])
+        self.assertEqual(ranked[0]["fit"] + ranked[0]["feasibility"], ranked[0]["earned"])
         self.assertEqual(ranked[0]["furniture"]["allowedActions"], ["accept_match"])
         self.assertIn("Same neighbourhood", ranked[0]["reasons"])
         self.assertNotIn("88 Tampines Road", json.dumps(ranked))
@@ -423,9 +423,9 @@ class FurnitureApiTests(unittest.TestCase):
 
         # Any signed-in social worker can see suggestions; requesting still checks
         # approval and case ownership.
-        self.assertEqual(len(self.suggestions(case["id"], self.sw("sw-2"))), 3)
+        self.assertEqual(len(self.suggestions(case["id"], self.sw("sw-2"))), 2)
         pending = {**self.sw(), "X-Demo-Approval": "pending"}
-        self.assertEqual(len(self.suggestions(case["id"], pending)), 3)
+        self.assertEqual(len(self.suggestions(case["id"], pending)), 2)
 
     def test_weak_matches_come_after_strong_ones(self):
         from app.validation import today_sgt
@@ -433,7 +433,7 @@ class FurnitureApiTests(unittest.TestCase):
         self.set_profile(self.sw())
         weak = self.available(
             title="Weak",
-            condition="repair_needed",
+            condition="heavily_used",
             location={"city": "ReFurbish", "district": "Jurong West"},
             collection={"floor": 9, "hasLift": False, "deliveryArea": "no"},
             expectedDeliveryDate=(today_sgt() + timedelta(days=40)).isoformat(),
@@ -606,14 +606,16 @@ class FurnitureApiTests(unittest.TestCase):
         self.assertEqual(seen["matchSummary"]["logistics"]["provider"], "Ninja Van")
         self.assertEqual(seen["matchSummary"]["logistics"]["deliveryDate"], details["deliveryDate"])
         self.assertEqual(seen["private"]["deliveryAddress"], "12 Bedok North Ave 4")
+        # The same social worker may also queue another of their cases.
         self.assertEqual(
-            seen["allowedActions"], ["confirm_logistics", "rearrange_logistics", "release_match"]
+            seen["allowedActions"],
+            ["confirm_logistics", "rearrange_logistics", "release_match", "join_waitlist"],
         )
 
         confirmed = self.act(item["id"], "confirm_logistics", self.sw(), "to_deliver")
         self.assertEqual(confirmed.get_json()["status"], "in_delivery")
         self.assertEqual(
-            confirmed.get_json()["allowedActions"], ["complete_delivery", "cancel_delivery"]
+            confirmed.get_json()["allowedActions"], ["complete_delivery", "cancel_delivery", "join_waitlist"]
         )
         closed = self.client.delete(f"/api/cases/{case['id']}", headers=self.sw())
         self.assertEqual(closed.status_code, 409)
@@ -655,7 +657,7 @@ class FurnitureApiTests(unittest.TestCase):
         back = self.act(item["id"], "rearrange_logistics", self.sw(), "to_deliver")
         self.assertEqual(back.get_json()["status"], "to_deliver")
         self.assertNotIn("logistics", back.get_json()["matchSummary"])
-        self.assertEqual(back.get_json()["allowedActions"], ["release_match"])
+        self.assertEqual(back.get_json()["allowedActions"], ["release_match", "join_waitlist"])
 
         donor = self.client.get(f"/api/furniture/{item['id']}", headers=self.owner()).get_json()
         self.assertEqual(donor["allowedActions"], ["propose_logistics", "cancel_donation"])
@@ -717,11 +719,12 @@ class FurnitureApiTests(unittest.TestCase):
         from app.validation import today_sgt
 
         body = {
-            "title": "Office chair", "category": "storage", "condition": "good",
+            "title": "Office chair", "category": "storage", "condition": "lightly_used",
             "location": {"city": "ReFurbish", "district": "Tampines"},
             "collection": {"floor": 1, "hasLift": True}, "pickupAddress": "1 Admin Road",
             "postalCode": "123456", "deliveryCostAcknowledged": True,
             "expectedDeliveryDate": (today_sgt() + timedelta(days=10)).isoformat(),
+            "details": {"needsRepair": "No"},
         }
         created = self.client.post("/api/furniture", json=body, headers=self.admin())
         self.assertEqual(created.status_code, 201, created.get_json())
@@ -765,7 +768,7 @@ class FurnitureApiTests(unittest.TestCase):
                 "deliveryCostAcknowledged": True,
                 "expectedDeliveryDate": (today_sgt() + timedelta(days=3)).isoformat(),
                 "brand": "Samsung", "modelNumber": "RT20",
-                "details": {"working": "Yes", "halal": "Halal", "capacityLitres": "200"},
+                "details": {"working": "Yes", "halal": "Halal", "capacityLitres": "200", "needsRepair": "No"},
                 **overrides,
             }
             return self.client.post("/api/furniture", json=body, headers=self.owner())
@@ -783,7 +786,7 @@ class FurnitureApiTests(unittest.TestCase):
         self.assertEqual(post(deliveryCostAcknowledged=False).status_code, 400)
         self.assertEqual(post(postalCode="1234").status_code, 400)
         self.assertEqual(post(details={"working": {"nested": 1}}).status_code, 400)
-        self.assertEqual(post(condition="brand_new").status_code, 400)
+        self.assertEqual(post(condition="excellent").status_code, 400)  # an old value
 
     def test_outbox_is_sent_over_whatsapp_once(self):
         from datetime import datetime, timezone
@@ -848,7 +851,7 @@ class FurnitureApiTests(unittest.TestCase):
         ranked = self.suggestions(other_case["id"], self.sw("sw-2"))
         self.assertEqual([s["furniture"]["id"] for s in ranked], [item["id"]])
         self.assertTrue(ranked[0]["waitlist"])
-        self.assertEqual(ranked[0]["furniture"]["allowedActions"], ["join_waitlist"])
+        self.assertEqual(ranked[0]["furniture"]["allowedActions"], ["join_waitlist", "request_swap"])
         self.assertNotIn("matchSummary", ranked[0]["furniture"])
 
         joined = self.join_waitlist(item["id"], other_case["id"], self.sw("sw-2"))
@@ -1027,6 +1030,63 @@ class FurnitureApiTests(unittest.TestCase):
             self.assertEqual(ran.get_json()["lapse_overdue_matches"], {"lapsed": [item["id"]]})
         finally:
             self.app.config["INTERNAL_SCHEDULER_TOKEN"] = None
+
+
+    # ---------- swaps, ended matches, next available ----------
+
+    def test_an_urgent_case_swaps_in_and_the_holder_queues_first(self):
+        item, holder_case = self.matched()
+        self.set_profile(self.sw("sw-2"))
+        urgent = self.create_case(self.sw("sw-2"), priority="urgent")
+        [offer] = self.suggestions(urgent["id"], self.sw("sw-2"))
+        self.assertTrue(offer["waitlist"])
+        self.assertTrue(offer["swapAvailable"])
+
+        asked = self.act(item["id"], "request_swap", self.sw("sw-2"), "matched", caseId=urgent["id"])
+        self.assertEqual(asked.status_code, 200, asked.get_json())
+        self.assertTrue(asked.get_json()["swapRequestedByMe"])
+        again = self.act(item["id"], "request_swap", self.sw("sw-2"), "matched", caseId=urgent["id"])
+        self.assertEqual(again.status_code, 409)
+
+        holder = self.client.get("/api/matches", headers=self.sw()).get_json()[0]
+        self.assertEqual(holder["swapRequest"]["priority"], "urgent")
+        self.assertIn("accept_swap", holder["allowedActions"])
+
+        accepted = self.act(item["id"], "accept_swap", self.sw(), "matched")
+        self.assertEqual(accepted.status_code, 200, accepted.get_json())
+        stored = self.db.collection("furniture").document(item["id"]).get().to_dict()
+        self.assertEqual(stored["activeMatch"]["caseId"], urgent["id"])
+        self.assertEqual(stored["waitlist"][0]["caseId"], holder_case["id"])
+        self.assertNotIn("storage", self.stored_case(holder_case["id"]).get("fulfilment") or {})
+        self.assertEqual(self.stored_case(urgent["id"])["fulfilment"], {"storage": item["id"]})
+
+    def test_a_standard_case_cannot_ask_for_a_swap(self):
+        item, _ = self.matched()
+        other = self.waiting()
+        [offer] = self.suggestions(other["id"], self.sw("sw-2"))
+        self.assertFalse(offer["swapAvailable"])
+        refused = self.act(item["id"], "request_swap", self.sw("sw-2"), "matched", caseId=other["id"])
+        self.assertEqual(refused.status_code, 409)
+
+    def test_a_cancelled_match_stays_visible_to_the_social_worker(self):
+        item, case = self.matched()
+        cancelled = self.act(item["id"], "cancel_donation", self.owner(), "matched", reason="Moving sooner")
+        self.assertEqual(cancelled.status_code, 200, cancelled.get_json())
+        [ended] = self.client.get("/api/matches/ended", headers=self.sw()).get_json()
+        self.assertEqual(ended["furniture"]["id"], item["id"])
+        self.assertEqual(ended["ended"][0]["kind"], "cancel_donation")
+        self.assertEqual(ended["ended"][0]["reason"], "Moving sooner")
+        self.assertEqual(ended["ended"][0]["caseId"], case["id"])
+        self.assertEqual(self.client.get("/api/matches/ended", headers=self.sw("sw-2")).get_json(), [])
+
+    def test_next_available_is_for_the_case_owner(self):
+        self.matched()
+        other = self.waiting()
+        mine = self.client.get(f"/api/matches/next-available?caseId={other['id']}", headers=self.sw("sw-2"))
+        self.assertEqual(mine.status_code, 200)
+        self.assertIsNotNone(mine.get_json()["nextAvailable"])
+        theirs = self.client.get(f"/api/matches/next-available?caseId={other['id']}", headers=self.sw())
+        self.assertEqual(theirs.status_code, 404)
 
 
 if __name__ == "__main__":

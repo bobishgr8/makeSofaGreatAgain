@@ -41,12 +41,12 @@ export default function ToDeliverView({ item, onChange }: StageViewProps) {
   const update = (key: keyof LogisticsRequest, value: string) =>
     setDraft((current) => ({ ...current, [key]: value }));
 
-  // Indicative prices from the server's static list; no provider is contacted.
+  // The providers from the server's static list; no provider is contacted.
   const options = [
     ...logisticsEstimates.map((estimate) => ({
       value: estimate.provider,
       title: estimate.provider,
-      price: `~ ${estimate.priceRange}`,
+      price: "",
       note: estimate.timing,
     })),
     {

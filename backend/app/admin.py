@@ -8,6 +8,7 @@ from flask import Blueprint, jsonify
 
 from . import jobs, lifecycle
 from .auth import require_auth
+from .scoring import category_key
 from .firebase import get_db
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin")
@@ -36,7 +37,22 @@ def compute_stats(furniture, cases, notes, outbox, now):
         "thankYouNotes": len(notes),
         "notificationsPending": sum(1 for entry in outbox if entry.get("sentAt") is None),
         "notificationsFailed": sum(1 for entry in outbox if entry.get("failed")),
+        "photoMismatch": photo_mismatch(furniture),
     }
+
+
+def photo_mismatch(furniture):
+    """Listings whose photo did not show the listed item type, per month listed
+    and category: {"2026-12": {"sofa": 2}}, newest month first."""
+    counts = {}
+    for item in furniture:
+        if item.get("photoCheck") != "mismatch":
+            continue
+        created = item.get("createdAt")
+        month = created.strftime("%Y-%m") if hasattr(created, "strftime") else str(created or "")[:7] or "unknown"
+        category = category_key(item) or "other"
+        counts.setdefault(month, Counter())[category] += 1
+    return {month: dict(counts[month]) for month in sorted(counts, reverse=True)}
 
 
 @admin_bp.get("/stats")

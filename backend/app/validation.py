@@ -3,6 +3,8 @@ from datetime import date, datetime, timedelta, timezone
 
 from flask import abort
 
+from .scoring import CONDITIONS
+
 # Singapore has been UTC+8 with no daylight saving since 1982. A fixed offset
 # avoids needing the tz database, which Windows Python doesn't ship.
 SINGAPORE = timezone(timedelta(hours=8), "SGT")
@@ -90,15 +92,21 @@ MAX_CONDITION_NOTES_LENGTH = 800
 
 MAX_PHOTOS = 5
 
-# The five PRD levels, plus excellent / usable / repair_needed from older listings.
-ALLOWED_CONDITIONS = {
-    "like_new", "good", "visible_wear", "minor_defect", "requires_repair",
-    "excellent", "usable", "repair_needed",
-}
+# Today's five levels (scoring.CONDITIONS). A value from an older listing is
+# never sent back unchanged (the edit page sends only what changed), so it
+# stays on the listing and is mapped when read (scoring.normalise_condition).
+ALLOWED_CONDITIONS = set(CONDITIONS)
+# "Does it need any repair before use?" (details.needsRepair), required on new listings.
+NEEDS_REPAIR_KEY = "needsRepair"
+YES_NO = ("Yes", "No")
 ALLOWED_FITS_IN_LIFT = {"yes", "no", "not_sure"}
 ALLOWED_DISASSEMBLY = {"not_sure", "already", "yes", "no"}
 ALLOWED_DELIVERY_AREA = {"network", "local", "maybe", "no"}
 ALLOWED_DEADLINE_TYPE = {"flexible", "specific"}
+# "Has this item been in a home with pets / smoking?" Required Yes/No on the
+# form; absent on listings from before (old tick boxes stored true/false).
+ALLOWED_ENVIRONMENT = {"yes", "no"}
+AVAILABLE_FROM_WORDS = {"now", "not_sure"}
 
 
 def _is_number(value):
@@ -151,12 +159,59 @@ def _check_details(details, errors):
             if len(value) > MAX_DETAIL_VALUE_LENGTH:
                 errors.append(f"Details must be at most {MAX_DETAIL_VALUE_LENGTH} characters each")
                 return
+        elif isinstance(value, list):
+            # A tick-all-that-apply answer: a few short keys (the condition issue types).
+            if len(value) > MAX_DETAILS or not all(
+                isinstance(entry, str) and 0 < len(entry) <= MAX_DETAIL_KEY_LENGTH for entry in value
+            ):
+                errors.append("Details lists must be a few short choices")
+                return
         elif not (isinstance(value, (int, float, bool)) or value is None):
             errors.append("Details must be text, numbers or yes/no")
             return
 
 
-def validate_furniture(item: dict) -> list:
+def condition_issue_errors(category, details, creating=False):
+    """The stains / odours / mould / pests answers for a bed or sofa
+    (rules.CONDITION_RISK_QUESTION). A new listing must answer, so that a
+    missing answer only ever means a listing older than the question. "Yes"
+    needs the issue types, a description and, for pests, the treatment."""
+    from .rules import (
+        CONDITION_ISSUES, CONDITION_RISK_QUESTION, ISSUE_TEXT_KEY, ISSUE_TEXT_MAX,
+        ISSUE_TYPES_KEY, PEST_TREATMENT, TREATED_ON_KEY, TREATMENT_KEY,
+    )
+
+    question = CONDITION_RISK_QUESTION.get((category or "").lower())
+    if not question:
+        return []
+    details = details if isinstance(details, dict) else {}
+    answer = details.get(question)
+    errors = []
+    if creating and answer not in ("Yes", "No"):
+        errors.append("Tell us whether there are any stains, odours, mould or pests")
+    if answer != "Yes":
+        return errors
+    types = details.get(ISSUE_TYPES_KEY)
+    if not isinstance(types, list) or not types or any(t not in CONDITION_ISSUES for t in types):
+        errors.append("Choose what kind of issue it is")
+    text = details.get(ISSUE_TEXT_KEY)
+    if not isinstance(text, str) or not text.strip() or len(text) > ISSUE_TEXT_MAX:
+        errors.append(f"Describe the issue in up to {ISSUE_TEXT_MAX} characters")
+    if isinstance(types, list) and "pests" in types:
+        treatment = details.get(TREATMENT_KEY)
+        if treatment not in PEST_TREATMENT:
+            errors.append("Say whether the pests were treated")
+        elif treatment == "treated":
+            try:
+                treated_on = date.fromisoformat(str(details.get(TREATED_ON_KEY)))
+            except ValueError:
+                treated_on = None
+            if treated_on is None or treated_on > today_sgt():
+                errors.append("Give the date the pests were treated")
+    return errors
+
+
+def validate_furniture(item: dict, creating: bool = False) -> list:
     """Sanity-checks a furniture payload. Returns a list of human-readable
     errors; an empty list means the payload is valid. Only checks fields
     that are present, so it works for both full creates and partial patches.
@@ -182,6 +237,11 @@ def validate_furniture(item: dict) -> list:
         item.get("modelNumber"), "Model number", 0, MAX_BRAND_LENGTH, errors, required=False
     )
     _check_details(item.get("details"), errors)
+    if creating or "details" in item:
+        errors += condition_issue_errors(item.get("category"), item.get("details"), creating)
+        repair = (item.get("details") or {}).get(NEEDS_REPAIR_KEY) if isinstance(item.get("details"), dict) else None
+        if (creating or repair is not None) and repair not in YES_NO:
+            errors.append("Tell us whether it needs any repair before use")
 
     _check_choice(item.get("condition"), "Condition", ALLOWED_CONDITIONS, errors)
 
@@ -202,6 +262,18 @@ def validate_furniture(item: dict) -> list:
                         MAX_DIMENSION_CM,
                         errors,
                     )
+
+    approximate = item.get("dimensionsApproximate")
+    if approximate is not None and not isinstance(approximate, bool):
+        errors.append("Dimensions approximate must be true or false")
+
+    safety = item.get("safety")
+    if safety is not None:
+        if not isinstance(safety, dict):
+            errors.append("Safety answers must be an object")
+        else:
+            _check_choice(safety.get("petHousehold"), "Pet household", ALLOWED_ENVIRONMENT, errors)
+            _check_choice(safety.get("smokingHousehold"), "Smoking household", ALLOWED_ENVIRONMENT, errors)
 
     photos = item.get("photos")
     if photos is not None:
@@ -225,6 +297,12 @@ def validate_furniture(item: dict) -> list:
             _check_choice(
                 collection.get("deadlineType"), "Deadline type", ALLOWED_DEADLINE_TYPE, errors
             )
+            available_from = collection.get("availableFrom")
+            if available_from not in (None, "") and available_from not in AVAILABLE_FROM_WORDS:
+                try:
+                    date.fromisoformat(available_from)
+                except (TypeError, ValueError):
+                    errors.append("Available from must be now, not sure or a date (YYYY-MM-DD)")
 
     return errors
 

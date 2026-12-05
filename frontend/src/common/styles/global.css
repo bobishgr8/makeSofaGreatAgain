@@ -740,3 +740,35 @@ textarea {
     font-size: 14px;
   }
 }
+
+/* A reported condition issue an admin must sign off (AdminDashboard). */
+.condition-review-box {
+  border: 1px solid var(--orange-shade-deep);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.condition-review-box legend {
+  color: var(--orange-shade-deep);
+  font-weight: 600;
+}
+
+/* "Reported: ..." under an item (common/conditionIssues.tsx). */
+.reported-issue {
+  font-size: 13px;
+  margin: 4px 0;
+}
+
+/* Condition levels with their definitions (FurnitureForm). */
+.condition-option {
+  display: block;
+  margin: 4px 0;
+}
+
+/* A highlighted box inside a card that asks for an answer (e.g. a swap request). */
+.notice {
+  border: 1px solid var(--orange);
+  border-radius: 12px;
+  padding: 12px;
+  margin: 8px 0;
+}

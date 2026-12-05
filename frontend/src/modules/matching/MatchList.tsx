@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { api } from "../../common/api";
+import { formatDate } from "../../common/dates";
 import LoadingSpinner from "../../common/components/LoadingSpinner";
 import MatchCard from "./MatchCard";
 import FurnitureCard from "../furniture/FurnitureCard";
@@ -27,6 +28,7 @@ export default function MatchList() {
   );
 
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [nextAvailable, setNextAvailable] = useState<string | null>(null);
   const [furniture, setFurniture] = useState<FurnitureView[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>([]);
 
@@ -75,12 +77,20 @@ export default function MatchList() {
       setLoading(true);
       setError("");
 
-      setSuggestions(
-        await api<Suggestion[]>(
-          `/api/matches/suggestions?caseId=${encodeURIComponent(selectedCaseId)}`,
-        ),
+      const found = await api<Suggestion[]>(
+        `/api/matches/suggestions?caseId=${encodeURIComponent(selectedCaseId)}`,
       );
+      setSuggestions(found);
       setMode("matches");
+      setNextAvailable(null);
+      // With nothing requestable now, say when something may free up.
+      if (!found.some((suggestion) => !suggestion.waitlist && suggestion.verdict === "eligible")) {
+        api<{ nextAvailable: string | null }>(
+          `/api/matches/next-available?caseId=${encodeURIComponent(selectedCaseId)}`,
+        )
+          .then((result) => setNextAvailable(result.nextAvailable))
+          .catch(() => setNextAvailable(null));
+      }
     } catch (err) {
       console.error("Failed to load suggestions:", err);
 
@@ -147,6 +157,7 @@ export default function MatchList() {
   const requestProps: RequestProps | undefined = caseId
     ? {
         caseId,
+        suggestions: new Map(suggestions.map((suggestion) => [suggestion.furniture.id, suggestion])),
         canRequest: profileComplete,
         onRequested: () => navigate("/workspace"),
         onFailed: (message) => {
@@ -263,6 +274,7 @@ export default function MatchList() {
           {mode === "matches" && caseId && (
             <MatchResults
               suggestions={suggestions}
+              nextAvailable={nextAvailable}
               caseId={caseId}
               canRequest={profileComplete}
               onRequested={() => navigate("/workspace")}
@@ -296,18 +308,26 @@ export default function MatchList() {
 
 function MatchResults({
   suggestions,
+  nextAvailable,
   caseId,
   canRequest,
   onRequested,
   onFailed,
 }: {
   suggestions: Suggestion[];
+  nextAvailable: string | null;
   caseId: string;
   canRequest: boolean;
   onRequested: () => void;
   onFailed: (message: string) => void;
 }) {
   const [showWeak, setShowWeak] = useState(false);
+  const nextNote = nextAvailable ? (
+    <p className="muted-text">
+      Something this case needs may become available around {formatDate(nextAvailable)}.
+      Check back then, or join a waitlist below.
+    </p>
+  ) : null;
 
   if (!suggestions.length) {
     return (
@@ -318,18 +338,38 @@ function MatchResults({
           Nothing available fits this case right now. Try browsing the
           available furniture manually.
         </p>
+        {nextNote}
       </div>
     );
   }
 
-  // The server sends strong matches first, then weak ones (below the minimum
-  // score or too big for the space), then items held for another case that
-  // this case can join the waitlist for.
+  // Groups, ranked by score within each (backend/app/matching.py): Matches
+  // (strong, then weak ones below the minimum score), then Waiting for admin
+  // review (not requestable yet). Items that fail a hard rule are not sent.
+  // Then items held for another case that this case can join the waitlist for.
   const available = suggestions.filter((suggestion) => !suggestion.waitlist);
   const queued = suggestions.filter((suggestion) => suggestion.waitlist);
-  const strong = available.filter((suggestion) => !suggestion.weak);
-  const weak = available.filter((suggestion) => suggestion.weak);
+  const matches = available.filter((suggestion) => suggestion.verdict === "eligible");
+  const review = available.filter((suggestion) => suggestion.verdict === "needs_review");
+  const strong = matches.filter((suggestion) => !suggestion.weak);
+  const weak = matches.filter((suggestion) => suggestion.weak);
   const shown = showWeak ? [...strong, ...weak] : strong;
+
+  const cards = (group: Suggestion[], ranked = false) => (
+    <div className="grid match-grid">
+      {group.map((suggestion, index) => (
+        <MatchCard
+          key={suggestion.furniture.id}
+          suggestion={suggestion}
+          caseId={caseId}
+          rank={ranked ? index + 1 : undefined}
+          canRequest={canRequest}
+          onRequested={onRequested}
+          onFailed={onFailed}
+        />
+      ))}
+    </div>
+  );
 
   return (
     <section>
@@ -342,24 +382,11 @@ function MatchResults({
               ? `${strong.length} strong ${strong.length === 1 ? "match" : "matches"} for this case, ranked by how well it fits the request and how easy delivery is.`
               : "No strong matches for this case right now."}
           </p>
+          {!matches.length && nextNote}
         </div>
       </div>
 
-      {shown.length > 0 && (
-        <div className="grid match-grid">
-          {shown.map((suggestion, index) => (
-            <MatchCard
-              key={suggestion.furniture.id}
-              suggestion={suggestion}
-              caseId={caseId}
-              rank={index + 1}
-              canRequest={canRequest}
-              onRequested={onRequested}
-              onFailed={onFailed}
-            />
-          ))}
-        </div>
-      )}
+      {shown.length > 0 && cards(shown, true)}
 
       {weak.length > 0 && (
         <div className="actions">
@@ -375,6 +402,22 @@ function MatchResults({
         </div>
       )}
 
+      {review.length > 0 && (
+        <>
+          <div className="section-heading">
+            <div>
+              <h2>Waiting for admin review ({review.length})</h2>
+              <p className="muted-text">
+                These could suit the case, but an admin has to check something
+                about the item with the donor first. Each card says what.
+              </p>
+            </div>
+          </div>
+
+          {cards(review)}
+        </>
+      )}
+
       {queued.length > 0 && (
         <>
           <div className="section-heading">
@@ -387,18 +430,7 @@ function MatchResults({
             </div>
           </div>
 
-          <div className="grid match-grid">
-            {queued.map((suggestion) => (
-              <MatchCard
-                key={suggestion.furniture.id}
-                suggestion={suggestion}
-                caseId={caseId}
-                canRequest={canRequest}
-                onRequested={onRequested}
-                onFailed={onFailed}
-              />
-            ))}
-          </div>
+          {cards(queued)}
         </>
       )}
     </section>
@@ -407,6 +439,9 @@ function MatchResults({
 
 type RequestProps = {
   caseId: string;
+  // This case's suggestions by item, so the catalogue can say why an item
+  // cannot be requested yet.
+  suggestions: Map<string, Suggestion>;
   canRequest: boolean;
   onRequested: () => void;
   onFailed: (message: string) => void;
@@ -417,6 +452,32 @@ function RequestButton({ item, request }: { item: FurnitureView; request: Reques
 
   // The server only offers accept_match to an approved social worker.
   if (!item.allowedActions?.includes("accept_match")) return null;
+
+  const suggestion = request.suggestions.get(item.id);
+  const open = (suggestion?.checks ?? []).filter((check) => check.verdict !== "eligible");
+  if (suggestion?.verdict === "ineligible") {
+    return (
+      <div>
+        <p className="muted-text">Not suitable for this case:</p>
+        <ul className="match-reasons">
+          {open.map((check) => <li key={check.rule + check.reason}>{check.reason}</li>)}
+        </ul>
+      </div>
+    );
+  }
+  if (suggestion?.verdict === "needs_review") {
+    return (
+      <div>
+        <p className="muted-text">Waiting for an admin to check:</p>
+        <ul className="match-reasons">
+          {open.map((check) => <li key={check.rule + check.reason}>{check.reason}</li>)}
+        </ul>
+        <button type="button" className="button" disabled>
+          Request for this case
+        </button>
+      </div>
+    );
+  }
 
   return (
     <button

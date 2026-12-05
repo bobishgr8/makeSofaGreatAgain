@@ -3,15 +3,18 @@
 // `questions` are stored on the item as `details` (validated loosely by
 // backend/app/validation.py validate_furniture).
 
-// The five condition levels on the donation form. Older listings may still use
-// excellent / usable / repair_needed; CONDITION_LABELS in FurnitureDTO.ts keeps
-// labels for those.
+// The condition scale (Carousell's five levels, our definitions). The server's
+// copy (backend/app/scoring.py CONDITIONS, served by /api/config) wins; this
+// is the fallback while it loads (backend/tests/test_matching.py keeps the two
+// in step). Older listings may hold excellent / good / visible_wear / usable /
+// minor_defect / requires_repair / repair_needed: CONDITION_LABELS in
+// FurnitureDTO.ts keeps their labels.
 export const CONDITION_OPTIONS = [
-  { value: "like_new", label: "Like new" },
-  { value: "good", label: "Good condition" },
-  { value: "visible_wear", label: "Used with visible wear" },
-  { value: "minor_defect", label: "Minor defect but still usable" },
-  { value: "requires_repair", label: "Requires repair" },
+  { value: "brand_new", label: "Brand new", definition: "Never used, still boxed or tagged (BNIB / BNWT)" },
+  { value: "like_new", label: "Like new", definition: "Used very little, no visible marks" },
+  { value: "lightly_used", label: "Lightly used", definition: "Minimal wear" },
+  { value: "well_used", label: "Well used", definition: "Clearly used, still works fully" },
+  { value: "heavily_used", label: "Heavily used", definition: "Heavy wear or defects, still usable" },
 ] as const;
 
 // The collect-by date must be at least this many days away (PRD: "minimum 3 days").
@@ -20,6 +23,15 @@ export const MIN_COLLECTION_DAYS = 3;
 
 export type Details = Record<string, string>;
 
+// The bed / sofa stains question key (mirrors backend/app/rules.py
+// CONDITION_RISK_QUESTION) and the details keys of its "Yes" follow-ups
+// (common/conditionIssues.tsx).
+export const CONDITION_RISK_QUESTION: Record<string, string> = {
+  bed: "stainsMouldBedbugs",
+  sofa: "stainsOdoursPests",
+};
+export const ISSUE_DETAIL_KEYS = ["conditionIssues", "conditionIssueText", "pestTreatment", "pestTreatedOn"];
+
 export type Question = {
   key: string;
   label: string;
@@ -27,6 +39,8 @@ export type Question = {
   options?: readonly string[];
   unit?: string;
   optional?: boolean;
+  // Number questions only: also offer "Not sure" (stored as the text "Not sure").
+  allowNotSure?: boolean;
   // Only asked when this returns true for the answers so far.
   showIf?: (details: Details) => boolean;
 };
@@ -64,7 +78,7 @@ export const HALAL_QUESTION: Question = {
 
 export const CATEGORY_SPECS: Record<string, CategorySpec> = {
   washing_machine: {
-    itemTypes: ["Top load", "Front load", "Dryer"],
+    itemTypes: ["Top load", "Front load", "Dryer", "Washer-dryer"],
     brandRecommended: true,
     photoChecklist: [
       "Full front view",
@@ -120,7 +134,14 @@ export const CATEGORY_SPECS: Record<string, CategorySpec> = {
   table: {
     itemTypes: ["Dining table", "Study desk", "Coffee table", "Others"],
     photoChecklist: ["Full item", "Tabletop", "Side view", "Legs / base", "Any damage"],
-    questions: [],
+    questions: [
+      {
+        key: "chairsIncluded",
+        label: "How many chairs come with it?",
+        kind: "choice",
+        options: ["None", "1", "2", "3", "4", "5", "6 or more", "Not sure"],
+      },
+    ],
   },
   chair: {
     itemTypes: ["Dining chair", "Office chair", "Armchair", "Others"],
@@ -157,6 +178,15 @@ export const CATEGORY_SPECS: Record<string, CategorySpec> = {
         options: INSTRUCTIONS,
         showIf: (details) =>
           (details.included === "Bed frame" || details.included === "Both") && dismantled("assembly")(details),
+      },
+      {
+        // The transfer height for a wheelchair user: not the headboard height.
+        key: "baseHeightCm",
+        label: "Height from the floor to the top of the bed base",
+        kind: "number",
+        unit: "cm",
+        allowNotSure: true,
+        showIf: (details) => details.included === "Bed frame" || details.included === "Both",
       },
       issues,
     ],
@@ -208,13 +238,24 @@ export function missingDetail(category: string, details: Details): string {
   return missing ? missing.label : "";
 }
 
+// Labels for details keys that are not per-category questions.
+const EXTRA_DETAIL_LABELS: Record<string, string> = {
+  needsRepair: "Needs repair before use?",
+};
+
+// Readable fallback for any other key: "someKey" -> "Some key".
+function humanise(key: string) {
+  const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 // The item's type, brand, model and answers as label/value rows for detail pages.
 export function itemFacts(item: {
   category?: string;
   subcategory?: string | null;
   brand?: string | null;
   modelNumber?: string | null;
-  details?: Record<string, string | number | boolean> | null;
+  details?: Record<string, string | number | boolean | string[]> | null;
 }): Array<{ label: string; value: string }> {
   const labels = new Map(
     [...specFor(item.category ?? "").questions, HALAL_QUESTION].map((question) => [
@@ -222,13 +263,21 @@ export function itemFacts(item: {
       question.unit ? `${question.label.replace(/\?$/, "")} (${question.unit})` : question.label,
     ]),
   );
+  // Answers asked outside the per-category questions.
+  for (const [key, label] of Object.entries(EXTRA_DETAIL_LABELS)) {
+    if (!labels.has(key)) labels.set(key, label);
+  }
   const facts = [
     { label: "Type", value: item.subcategory ?? "" },
     { label: "Brand", value: item.brand ?? "" },
     { label: "Model number", value: item.modelNumber ?? "" },
-    ...Object.entries(item.details ?? {}).map(([key, value]) => ({
-      label: labels.get(key) ?? key,
-      value: typeof value === "boolean" ? (value ? "Yes" : "No") : String(value),
+    // The condition-issue answers are shown as one "Reported: ..." line
+    // (common/conditionIssues.tsx ReportedIssue), not as raw rows.
+    ...Object.entries(item.details ?? {})
+      .filter(([key]) => !ISSUE_DETAIL_KEYS.includes(key))
+      .map(([key, value]) => ({
+      label: labels.get(key) ?? humanise(key),
+      value: typeof value === "boolean" ? (value ? "Yes" : "No") : Array.isArray(value) ? value.join(", ") : String(value),
     })),
   ];
   return facts.filter((fact) => fact.value.trim() !== "");

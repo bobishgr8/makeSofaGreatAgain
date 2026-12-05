@@ -22,6 +22,8 @@ type Stats = {
   thankYouNotes: number;
   notificationsPending: number;
   notificationsFailed: number;
+  // Month listed -> category -> listings whose photo showed a different item type.
+  photoMismatch?: Record<string, Record<string, number>>;
 };
 
 // EPIC 15: how the platform is doing, and (EPIC 14) running the background
@@ -109,6 +111,24 @@ export default function PlatformDashboard() {
               {Object.entries(stats.deliveredByCategory).map(([category, count]) => (
                 <li key={category}>
                   {categoryLabels[category] ?? category}: {count}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card>
+          <h3>Photo did not match the listing</h3>
+          {Object.keys(stats.photoMismatch ?? {}).length === 0 ? (
+            <p className="muted-text">No mismatches recorded.</p>
+          ) : (
+            <ul>
+              {Object.entries(stats.photoMismatch ?? {}).slice(0, 6).map(([month, byCategory]) => (
+                <li key={month}>
+                  {month}:{" "}
+                  {Object.entries(byCategory)
+                    .map(([category, count]) => `${categoryLabels[category] ?? category} ${count}`)
+                    .join(", ")}
                 </li>
               ))}
             </ul>

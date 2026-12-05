@@ -27,6 +27,8 @@ def case(**fields):
         "status": "open",
         "needs": [{"category": "sofa"}],
         "location": {"district": "Tampines"},
+        # A home with a lift, so the stairs-access rule (rules.py) has nothing to ask.
+        "delivery": {"hasLift": True},
         **fields,
     }
 
@@ -50,6 +52,8 @@ def item(status="pending_review", **fields):
         "status": status,
         "category": "sofa",
         "expectedDeliveryDate": "2024-10-30",
+        # The donor answered the stains / pests question (rules.condition_risk).
+        "details": {"stainsOdoursPests": "No"},
     }
     if status in MATCH_STATUSES:
         base["activeMatch"] = match()
@@ -103,12 +107,17 @@ class DecideTests(unittest.TestCase):
                         # rematch and arrange_delivery need a connection, a
                         # lapse needs to be overdue, and confirm and rearrange
                         # need a proposal; the fixture has none of these.
+                        # review_condition needs a reported condition issue
+                        # (ConditionSignoffTests in test_rules.py).
                         guarded = action in (
                             "rematch", "lapse_match", "arrange_delivery",
-                            "confirm_logistics", "rearrange_logistics",
+                            "confirm_logistics", "rearrange_logistics", "review_condition",
                         )
-                        if action in ("join_waitlist", "leave_waitlist") and may_act and in_table:
-                            continue  # their own guards are covered by WaitlistTests
+                        if action in (
+                            "join_waitlist", "leave_waitlist",
+                            "request_swap", "accept_swap", "decline_swap", "lapse_swap",
+                        ) and may_act and in_table:
+                            continue  # their own guards are covered by WaitlistTests / SwapTests
                         try:
                             decision = lifecycle.decide(
                                 listing, action, user, payload(status, **LOGISTICS), NOW,
@@ -116,7 +125,16 @@ class DecideTests(unittest.TestCase):
                             )
                         except LifecycleError as error:
                             self.assertFalse(may_act and in_table and not guarded)
-                            self.assertEqual(error.status_code, 403 if may_act else 404)
+                            # SC-11: requesting an item someone else holds is a
+                            # conflict with its status, not "not found".
+                            already_held = (
+                                action == "accept_match"
+                                and user["role"] == "social_worker"
+                                and status in lifecycle.ACTIVE_MATCH_STATUSES
+                                and not lifecycle.is_party(user, listing)
+                            )
+                            expected = 409 if already_held else 403 if may_act else 404
+                            self.assertEqual(error.status_code, expected)
                         else:
                             self.assertTrue(may_act and in_table and not guarded)
                             self.assertEqual(decision.to, rule.to)
@@ -182,7 +200,9 @@ class AcceptMatchTests(unittest.TestCase):
         self.assertIsNone(active["connectedAt"])
         self.assertEqual(decision.case_updates, {"fulfilment": {"sofa": "item-1"}})
         self.assertEqual(decision.notify_uids, [OWNER["uid"]])
-        self.assertEqual(decision.history_extra, {"caseId": "case-1"})
+        self.assertEqual(decision.history_extra["caseId"], "case-1")
+        # The notes shown on the card are recorded as accepted with the request.
+        self.assertIsInstance(decision.history_extra.get("acceptedNotes", []), list)
 
     def test_unreviewed_items_stay_hidden_from_social_workers(self):
         with self.assertRaises(LifecycleError) as caught:
@@ -212,16 +232,18 @@ class AcceptMatchTests(unittest.TestCase):
         self.assert_refused(400, context=ctx(case=case(fulfilment={"sofa": "item-9"})))
         self.assert_refused(400, listing=item("available", declinedCaseIds=["case-1"]))
 
-    def test_a_too_big_item_can_still_be_requested(self):
-        # Size is not a filter: it is suggested as a weak match, and the social worker decides.
-        decision = accept(
-            listing=item("available", dimensionsCm={"width": 200, "depth": 90, "height": 80}),
-            context=ctx(case=case(needs=[{
-                "category": "sofa",
-                "maxDimensionsCm": {"width": 150, "depth": 100, "height": 100},
-            }])),
-        )
-        self.assertEqual(decision.to, "matched")
+    def test_a_too_big_item_cannot_be_requested(self):
+        # SC-09: too big for the space is Not eligible (rules.size), not a weak match to request.
+        with self.assertRaises(LifecycleError) as raised:
+            accept(
+                listing=item("available", dimensionsCm={"width": 200, "depth": 90, "height": 80}),
+                context=ctx(case=case(needs=[{
+                    "category": "sofa",
+                    "maxDimensionsCm": {"width": 150, "depth": 100, "height": 100},
+                }])),
+            )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("Too big for the space", raised.exception.message)
 
     def test_ineligible_reason_is_none_for_a_good_pair(self):
         self.assertIsNone(lifecycle.ineligible_reason(item("available"), case(), date(2024, 9, 12)))
@@ -456,17 +478,21 @@ class DeliveryTests(unittest.TestCase):
     def test_actions_offered_at_each_step(self):
         offered = lifecycle.allowed_actions
         self.assertEqual(offered(delivering(), OWNER), ["propose_logistics", "cancel_donation"])
-        self.assertEqual(offered(delivering(), SOCIAL_WORKER), ["release_match"])
+        # The holder's social worker may queue another of their cases.
+        self.assertEqual(offered(delivering(), SOCIAL_WORKER), ["release_match", "join_waitlist"])
         self.assertEqual(offered(delivering(proposed=True), OWNER), ["cancel_donation"])
         self.assertEqual(
             offered(delivering(proposed=True), SOCIAL_WORKER),
-            ["confirm_logistics", "rearrange_logistics", "release_match"],
+            ["confirm_logistics", "rearrange_logistics", "release_match", "join_waitlist"],
+        )
+        self.assertEqual(
+            offered(delivering("in_delivery", True), OWNER), ["complete_delivery", "cancel_delivery"]
+        )
+        self.assertEqual(
+            offered(delivering("in_delivery", True), SOCIAL_WORKER),
+            ["complete_delivery", "cancel_delivery", "join_waitlist"],
         )
         for user in (OWNER, SOCIAL_WORKER):
-            self.assertEqual(
-                offered(delivering("in_delivery", True), user),
-                ["complete_delivery", "cancel_delivery"],
-            )
             self.assertEqual(offered(delivering("delivered", True), user), [])
         # Another social worker can only queue for it.
         self.assertEqual(
@@ -513,9 +539,10 @@ class AllowedActionsTests(unittest.TestCase):
         self.assertEqual(lifecycle.allowed_actions(item(), SOCIAL_WORKER), [])
         self.assertEqual(lifecycle.allowed_actions(item(), None), [])
         self.assertEqual(lifecycle.allowed_actions(item("withdrawn"), OWNER), [])
-        # Another social worker can only queue for a matched item.
+        # Another social worker can queue for a matched item, or ask for a swap.
         self.assertEqual(
-            lifecycle.allowed_actions(item("matched"), OTHER_SOCIAL_WORKER), ["join_waitlist"]
+            lifecycle.allowed_actions(item("matched"), OTHER_SOCIAL_WORKER),
+            ["join_waitlist", "request_swap"],
         )
 
     def test_social_worker_can_request_an_available_item(self):
@@ -534,7 +561,9 @@ class AllowedActionsTests(unittest.TestCase):
             lifecycle.allowed_actions(connected, OWNER),
             ["rematch", "cancel_donation", "arrange_delivery"],
         )
-        self.assertEqual(lifecycle.allowed_actions(connected, SOCIAL_WORKER), ["release_match"])
+        self.assertEqual(
+            lifecycle.allowed_actions(connected, SOCIAL_WORKER), ["release_match", "join_waitlist"]
+        )
 
 
 class WaitlistTests(unittest.TestCase):
@@ -592,11 +621,31 @@ class WaitlistTests(unittest.TestCase):
         view = lifecycle.view(queued, OTHER_SOCIAL_WORKER)
         self.assertEqual((view["waitlistLength"], view["waitlistPosition"]), (2, 2))
         self.assertNotIn("waitlist", view)  # who else waits stays with the parties
-        self.assertEqual(lifecycle.allowed_actions(queued, OTHER_SOCIAL_WORKER), ["leave_waitlist"])
+        # Another of their cases may still join; their queued one may leave.
+        self.assertEqual(
+            lifecycle.allowed_actions(queued, OTHER_SOCIAL_WORKER), ["join_waitlist", "leave_waitlist"]
+        )
         left = lifecycle.decide(queued, "leave_waitlist", OTHER_SOCIAL_WORKER, payload("to_deliver"), NOW)
         self.assertEqual([e["caseId"] for e in left.item_updates["waitlist"]], ["case-9"])
         donor_view = lifecycle.view(queued, OWNER)
         self.assertEqual([w["organisation"] for w in donor_view["waitlist"]], ["A", "B"])
+
+    def test_the_queue_is_served_by_priority_then_time(self):
+        """Step D: urgent cases first, then high, then standard; joining order
+        within a priority. Older entries without a priority count as standard."""
+        queued = item("matched", waitlist=[
+            {"caseId": "a", "socialWorkerId": "sw-a"},                          # old entry
+            {"caseId": "b", "socialWorkerId": "sw-b", "priority": "high"},
+            {"caseId": "c", "socialWorkerId": "sw-c", "priority": "standard"},
+            {"caseId": "d", "socialWorkerId": "sw-d", "priority": "urgent"},
+            {"caseId": "e", "socialWorkerId": "sw-e", "priority": "urgent"},
+        ])
+        self.assertEqual([e["caseId"] for e in lifecycle.waitlist(queued)], ["d", "e", "b", "a", "c"])
+        self.assertEqual(lifecycle.waitlist_position(queued, "sw-a"), 4)
+
+    def test_joining_records_the_case_priority(self):
+        decision = self.join(item("matched"), context=ctx(case=self.other_case(priority="urgent")))
+        self.assertEqual(decision.item_updates["waitlist"][0]["priority"], "urgent")
 
     def test_a_match_from_the_waitlist_leaves_it(self):
         listing = item("available", waitlist=[
@@ -767,3 +816,124 @@ class ViewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+URGENT = case(id="case-u", socialWorkerId=OTHER_SOCIAL_WORKER["uid"], priority="urgent")
+
+
+def swap_ctx(**fields):
+    return {
+        "case": URGENT, "profile": PROFILE, "holder_case": case(priority="standard"),
+        "alternatives": 0, **fields,
+    }
+
+
+class SwapTests(unittest.TestCase):
+    def request(self, listing=None, context=None):
+        return lifecycle.decide(
+            listing or item("matched"), "request_swap", OTHER_SOCIAL_WORKER,
+            payload("matched", caseId="case-u"), NOW, context or swap_ctx(),
+        )
+
+    def test_a_more_urgent_case_can_ask_when_nothing_else_suits(self):
+        decision = self.request()
+        self.assertEqual(decision.to, "matched")
+        self.assertEqual(decision.item_updates["swapRequest"]["caseId"], "case-u")
+        self.assertEqual(decision.notify_uids, [SOCIAL_WORKER["uid"]])
+
+    def test_refused_when_not_allowed(self):
+        refusals = {
+            "connected": (item("matched", activeMatch=match(connected=True)), swap_ctx()),
+            "not more urgent": (item("matched"), swap_ctx(holder_case=case(priority="urgent"))),
+            "alternatives": (item("matched"), swap_ctx(alternatives=1)),
+            "already asked": (item("matched", swapRequest={"caseId": "x", "requestedAt": NOW}), swap_ctx()),
+        }
+        for name, (listing, context) in refusals.items():
+            with self.subTest(name), self.assertRaises(LifecycleError) as error:
+                self.request(listing, context)
+            self.assertEqual(error.exception.status_code, 409)
+
+    def held(self, **fields):
+        request_entry = {
+            "caseId": "case-u", "socialWorkerId": OTHER_SOCIAL_WORKER["uid"],
+            "organisation": "Hope", "priority": "urgent", "requestedAt": NOW - timedelta(days=1),
+        }
+        return item("matched", swapRequest=request_entry, **fields)
+
+    def test_accept_moves_the_match_and_queues_the_holder_first(self):
+        listing = self.held(waitlist=[{"caseId": "case-7", "socialWorkerId": "sw-7"}])
+        decision = lifecycle.decide(
+            listing, "accept_swap", SOCIAL_WORKER, payload("matched"), NOW,
+            ctx(swap_case={**URGENT}),
+        )
+        updates = decision.item_updates
+        self.assertEqual(updates["activeMatch"]["caseId"], "case-u")
+        self.assertIsNone(updates["swapRequest"])
+        self.assertEqual([e["caseId"] for e in updates["waitlist"]], ["case-1", "case-7"])
+        self.assertTrue(updates["waitlist"][0]["swappedOut"])
+        self.assertIn("case-u", decision.other_case_updates)
+        self.assertCountEqual(decision.notify_uids, [OTHER_SOCIAL_WORKER["uid"], OWNER["uid"]])
+
+    def test_only_the_holder_answers(self):
+        with self.assertRaises(LifecycleError):
+            lifecycle.decide(self.held(), "decline_swap", OTHER_SOCIAL_WORKER, payload("matched"), NOW, ctx())
+        declined = lifecycle.decide(self.held(), "decline_swap", SOCIAL_WORKER, payload("matched"), NOW, ctx())
+        self.assertIsNone(declined.item_updates["swapRequest"])
+        self.assertEqual(declined.notify_uids, [OTHER_SOCIAL_WORKER["uid"]])
+
+    def test_a_request_lapses_after_its_window(self):
+        system = lifecycle.SYSTEM_USER
+        with self.assertRaises(LifecycleError):
+            lifecycle.decide(self.held(), "lapse_swap", system, payload("matched"), NOW, ctx())
+        later = NOW + timedelta(days=lifecycle.SWAP_DAYS)
+        lapsed = lifecycle.decide(self.held(), "lapse_swap", system, payload("matched"), later, ctx())
+        self.assertIsNone(lapsed.item_updates["swapRequest"])
+
+
+class EndedMatchTests(unittest.TestCase):
+    def test_every_ending_is_kept_for_the_social_worker(self):
+        endings = {
+            "cancel_donation": (OWNER, item("matched")),
+            "release_match": (SOCIAL_WORKER, item("matched")),
+            "rematch": (OWNER, item("matched", activeMatch=match(connected=True))),
+            "lapse_match": (lifecycle.SYSTEM_USER, item("matched", activeMatch=match(connectBy=NOW - timedelta(hours=1)))),
+            "cancel_delivery": (OWNER, delivering("in_delivery", True)),
+        }
+        for action, (user, listing) in endings.items():
+            with self.subTest(action):
+                decision = lifecycle.decide(
+                    listing, action, user, payload(listing["status"]), NOW, ctx(),
+                )
+                ended = decision.item_updates["endedMatches"][-1]
+                self.assertEqual((ended["kind"], ended["caseId"]), (action, "case-1"))
+                self.assertEqual(decision.item_updates["endedMatchUids"], [SOCIAL_WORKER["uid"]])
+                if user is not SOCIAL_WORKER:
+                    self.assertIn(SOCIAL_WORKER["uid"], decision.notify_uids)
+                shown = lifecycle.ended_matches_for(
+                    {**listing, **decision.item_updates}, SOCIAL_WORKER["uid"], NOW
+                )
+                self.assertEqual(len(shown), 1)
+                self.assertEqual(
+                    lifecycle.ended_matches_for({**listing, **decision.item_updates}, "sw-x", NOW), []
+                )
+
+    def test_old_endings_drop_off(self):
+        old = item("available", endedMatches=[{
+            "socialWorkerId": SOCIAL_WORKER["uid"], "kind": "lapse_match",
+            "at": NOW - timedelta(days=lifecycle.ENDED_VISIBLE_DAYS + 1),
+        }])
+        self.assertEqual(lifecycle.ended_matches_for(old, SOCIAL_WORKER["uid"], NOW), [])
+
+
+class SameWorkerWaitlistTests(unittest.TestCase):
+    def test_leaving_by_case_keeps_the_other_entry(self):
+        queued = item("matched", waitlist=[
+            {"caseId": "case-2", "socialWorkerId": "sw-2"},
+            {"caseId": "case-3", "socialWorkerId": "sw-2"},
+        ])
+        left = lifecycle.decide(
+            queued, "leave_waitlist", OTHER_SOCIAL_WORKER, payload("matched", caseId="case-3"), NOW,
+        )
+        self.assertEqual([e["caseId"] for e in left.item_updates["waitlist"]], ["case-2"])
+        everything = lifecycle.decide(queued, "leave_waitlist", OTHER_SOCIAL_WORKER, payload("matched"), NOW)
+        self.assertEqual(everything.item_updates["waitlist"], [])

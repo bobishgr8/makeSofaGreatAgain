@@ -49,10 +49,14 @@ export const STAGE_LABELS: Record<DonorStage, string> = {
   cancelled: "Cancelled",
 };
 
-// Labels for every condition value: the five on today's donation form
-// (CONDITION_OPTIONS in common/donationSpec.ts) and those on older listings.
+// Labels for every condition value: today's five (CONDITION_OPTIONS in
+// common/donationSpec.ts) and those on older listings, shown as stored.
 export const CONDITION_LABELS: Record<string, string> = {
+  brand_new: "Brand new",
   like_new: "Like new",
+  lightly_used: "Lightly used",
+  well_used: "Well used",
+  heavily_used: "Heavily used",
   good: "Good condition",
   visible_wear: "Used with visible wear",
   minor_defect: "Minor defect but still usable",
@@ -68,6 +72,7 @@ export const FURNITURE_ACTIONS = [
   "approve",
   "reject",
   "flag_for_review",
+  "review_condition",
   "withdraw_listing",
   "cancel_request",
   "accept_match",
@@ -83,6 +88,9 @@ export const FURNITURE_ACTIONS = [
   "cancel_delivery",
   "join_waitlist",
   "leave_waitlist",
+  "request_swap",
+  "accept_swap",
+  "decline_swap",
   "edit",
 ] as const;
 
@@ -114,7 +122,9 @@ export type Furniture = {
   brand?: string;
   modelNumber?: string;
   // Answers to the per-category questions (common/donationSpec.ts).
-  details?: Record<string, string | number | boolean>;
+  // A bed / sofa "Yes" to the stains question adds conditionIssues (a list of
+  // backend/app/rules.py CONDITION_ISSUES keys) and conditionIssueText.
+  details?: Record<string, string | number | boolean | string[]>;
 
   condition: string;
   conditionNotes?: string;
@@ -145,13 +155,28 @@ export type Furniture = {
     fitsInLift?: string;
     floor?: number;
     hasLift?: boolean;
+    // "now", "not_sure" or a YYYY-MM-DD date. Absent on older listings.
+    availableFrom?: string;
   };
+
+  // Absent on older listings (the question did not exist yet).
+  dimensionsApproximate?: boolean | null;
+
+  // Set by the admin on approval (SC-27): does the photo show the listed item
+  // type? A mismatch sends the item to Needs review; the category never changes.
+  photoCheck?: "matches" | "mismatch";
+
+  // An admin's sign-off on a reported condition issue that needs review
+  // (lifecycle.review_condition / approve with conditionAccepted).
+  conditionReview?: { issues: string[]; note: string; at: string } | null;
 
   safety?: {
     donorConfirmedSafe?: boolean;
     offeredFree?: boolean;
-    petHousehold?: boolean;
-    smokingHousehold?: boolean;
+    // "yes" / "no". Older listings stored a tick box: true was a yes, false
+    // was never an answer (shown as "Not stated").
+    petHousehold?: "yes" | "no" | boolean | null;
+    smokingHousehold?: "yes" | "no" | boolean | null;
   };
 
   donorId: string;
@@ -176,6 +201,18 @@ export type FurnitureView = Furniture & {
   waitlist?: Array<{ organisation?: string; requestedAt?: string }>;
   // GET /api/matches/waitlist only: the caller's cases in the queue.
   waitlistCaseIds?: string[];
+  // A more urgent case asked the holder to hand the item over (holder and admins).
+  swapRequest?: SwapRequest | null;
+  // The caller has an open swap request on this item.
+  swapRequestedByMe?: boolean;
+
+  // Questions social workers asked the donor (SC-19, lifecycle.clarification_request).
+  // Parties only. Answering edits details[field]; the server then sets answeredAt.
+  clarifications?: Clarification[];
+
+  // The reported condition issues still waiting for an admin's
+  // sign-off (rules.condition_review_issues); empty once signed off.
+  conditionToReview?: string[];
 
   expectedDeliveryDate?: string;
   cancelReason?: string | null;
@@ -188,6 +225,40 @@ export type FurnitureView = Furniture & {
     // The beneficiary's address, kept only while a delivery is being arranged.
     deliveryAddress?: string | null;
   };
+};
+
+export type SwapRequest = {
+  caseId?: string;
+  organisation?: string;
+  priority?: string;
+  requestedAt?: string;
+};
+
+// GET /api/matches/ended: matches of the caller's that ended recently.
+export type EndedMatch = {
+  caseId?: string;
+  kind: string;
+  by: "donor" | "social_worker" | "admin" | "system";
+  reason?: string | null;
+  at: string;
+};
+
+export type EndedMatchEntry = {
+  furniture: Pick<FurnitureView, "id" | "title" | "category" | "photos" | "status">;
+  ended: EndedMatch[];
+};
+
+export type Clarification = {
+  rule: string;
+  question: string;
+  // The details key that answers it, or null when it is answered another way
+  // (e.g. new measurements or a new photo, through the edit page).
+  field: string | null;
+  // Choices to pick from, or null for a number in cm.
+  options: string[] | null;
+  caseId?: string;
+  askedAt: string;
+  answeredAt: string | null;
 };
 
 // Why a cancelled donation was cancelled (backend/app/lifecycle.py cancel_kind()).

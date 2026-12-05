@@ -11,6 +11,7 @@ import logging
 from datetime import timedelta
 
 from . import lifecycle, notifications, whatsapp
+from .scoring import category_key
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,10 @@ def lapse_overdue_matches(db, now):
 
 def expire_waitlists(db, now):
     return lifecycle.expire_waitlists(db, now)
+
+
+def lapse_swap_requests(db, now):
+    return {"lapsed": lifecycle.lapse_swaps(db, now)}
 
 
 WEEK = timedelta(days=7)
@@ -65,13 +70,13 @@ def weekly_summaries(db, now):
         if not worker:
             continue
         needs = {
-            (need.get("category") or "").lower()
+            category_key(need)
             for case in cases for need in (case.get("needs") or []) if isinstance(need, dict)
         }
         new_items = sum(
             1 for item in items
             if item.get("status") == "available"
-            and (item.get("category") or "").lower() in needs
+            and category_key(item) in needs
             and (item.get("createdAt") or week_ago) > week_ago
         )
         mine = [item for item in items if lifecycle.active_match(item).get("socialWorkerId") == worker]
@@ -107,6 +112,7 @@ def send_notifications(db, now):
 JOBS = [
     ("lapse_overdue_matches", lapse_overdue_matches),
     ("expire_waitlists", expire_waitlists),
+    ("lapse_swap_requests", lapse_swap_requests),
     ("weekly_summaries", weekly_summaries),
     ("send_notifications", send_notifications),
 ]

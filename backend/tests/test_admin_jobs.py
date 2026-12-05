@@ -33,6 +33,17 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(stats["thankYouNotes"], 1)
         self.assertEqual((stats["notificationsPending"], stats["notificationsFailed"]), (1, 1))
 
+    def test_photo_mismatch_per_month_and_category(self):
+        furniture = [
+            {"category": "Couch", "photoCheck": "mismatch", "createdAt": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+            {"category": "sofa", "photoCheck": "mismatch", "createdAt": datetime(2026, 12, 3, tzinfo=timezone.utc)},
+            {"category": "bed", "photoCheck": "mismatch", "createdAt": datetime(2026, 11, 3, tzinfo=timezone.utc)},
+            {"category": "bed", "photoCheck": "matches", "createdAt": datetime(2026, 11, 3, tzinfo=timezone.utc)},
+        ]
+        stats = compute_stats(furniture, [], [], [], NOW)
+        self.assertEqual(stats["photoMismatch"], {"2026-12": {"sofa": 2}, "2026-11": {"bed": 1}})
+        self.assertEqual(list(stats["photoMismatch"]), ["2026-12", "2026-11"])
+
     def test_empty_platform(self):
         stats = compute_stats([], [], [], [], NOW)
         self.assertEqual(stats["furnitureTotal"], 0)

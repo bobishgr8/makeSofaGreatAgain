@@ -2,15 +2,15 @@ import unittest
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from validation import clean_postal_code, parse_delivery_date, validate_donor_profile, validate_furniture
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.validation import clean_postal_code, parse_delivery_date, validate_donor_profile, validate_furniture  # noqa: E402
 from datetime import date
 
 
 def valid_furniture(**overrides):
     item = {
         "title": "Three-seater sofa",
-        "condition": "good",
+        "condition": "lightly_used",
         "conditionNotes": "Light wear on the armrests.",
         "quantity": 2,
         "subcategory": "three-seater",
@@ -94,7 +94,7 @@ class FurnitureValidationTests(unittest.TestCase):
         self.assertTrue(any("Condition notes" in error for error in errors))
 
     def test_rejects_unknown_condition(self):
-        errors = validate_furniture(valid_furniture(condition="brand_new"))
+        errors = validate_furniture(valid_furniture(condition="pristine"))
         self.assertTrue(any("Condition" in error for error in errors))
 
     def test_rejects_unknown_delivery_area(self):
@@ -145,9 +145,20 @@ class DonorProfileExtraTests(unittest.TestCase):
 
 
 class DonationFormRuleTests(unittest.TestCase):
-    def test_prd_conditions_and_old_ones_are_accepted(self):
-        for condition in ("like_new", "visible_wear", "minor_defect", "requires_repair", "excellent"):
+    def test_the_carousell_scale_is_accepted_and_old_values_are_not_sent(self):
+        """Step E: new listings and edits use today's five levels. An older
+        listing keeps its stored value; the edit page never sends it back."""
+        for condition in ("brand_new", "like_new", "lightly_used", "well_used", "heavily_used"):
             self.assertEqual(validate_furniture(valid_furniture(condition=condition)), [])
+        for old in ("good", "visible_wear", "minor_defect", "requires_repair", "excellent", "usable"):
+            self.assertTrue(validate_furniture(valid_furniture(condition=old)), old)
+
+    def test_a_new_listing_must_say_whether_it_needs_repair(self):
+        chair = valid_furniture(category="chair", details={})
+        self.assertIn("Tell us whether it needs any repair before use", validate_furniture(chair, creating=True))
+        chair["details"] = {"needsRepair": "No"}
+        self.assertEqual(validate_furniture(chair, creating=True), [])
+        self.assertTrue(validate_furniture(valid_furniture(details={"needsRepair": "maybe"})))
 
     def test_details_are_small_and_flat(self):
         self.assertEqual(validate_furniture(valid_furniture(details={"halal": "Halal", "seats": 3})), [])
@@ -179,3 +190,15 @@ class DonationFormRuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CategorySynonymTests(unittest.TestCase):
+    def test_synonyms_map_to_a_category(self):
+        from app.categories import category_for
+
+        self.assertEqual(category_for("Couch"), "sofa")
+        self.assertEqual(category_for("wardrobes"), "storage")
+        self.assertEqual(category_for("Washing Machine"), "washing_machine")
+        self.assertEqual(category_for("sofa"), "sofa")
+        self.assertIsNone(category_for("lamp"))
+        self.assertIsNone(category_for(None))

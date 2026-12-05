@@ -5,6 +5,7 @@ import { api, ApiError } from "../../common/api";
 import { useFormConfig, type FormConfig } from "../../app/FormConfigContext";
 import Button from "../../common/components/Button";
 import Card from "../../common/components/Card";
+import AdminReviewQueue from "./AdminReviewQueue";
 import PlatformDashboard from "./PlatformDashboard";
 import type {
   FurnitureAction,
@@ -12,6 +13,7 @@ import type {
   FurnitureView,
 } from "../../common/dto/FurnitureDTO";
 import { FURNITURE_STATUS_LABELS, FURNITURE_STATUSES } from "../../common/dto/FurnitureDTO";
+import { ReportedIssue } from "../../common/conditionIssues";
 
 // Admin overrides that end or undo something, so the server asks why.
 const OVERRIDE_ACTIONS = ["withdraw_listing", "release_match", "cancel_delivery"] as const;
@@ -24,7 +26,16 @@ const OVERRIDE_LABELS: Record<OverrideAction, string> = {
 
 type AdminTab = "dashboard" | "users" | "furniture" | "form";
 type RoleFilter = "all" | "donor" | "social_worker" | "admin" | "unassigned";
-type FurnitureStatusFilter = "all" | FurnitureStatus;
+// "condition_issues": listings with a reported condition issue no admin has
+// signed off yet (FurnitureView.conditionToReview).
+type FurnitureStatusFilter = "all" | "condition_issues" | FurnitureStatus;
+
+// Mirrors backend/app/lifecycle.py CONDITION_NOTE_MAX.
+const CONDITION_NOTE_MAX = 500;
+
+function conditionToReview(item: FurnitureView) {
+  return item.conditionToReview ?? [];
+}
 
 type UserRow = {
   id: string;
@@ -108,8 +119,16 @@ export default function AdminDashboard() {
   const [furnitureLoading, setFurnitureLoading] = useState(true);
   const [furnitureError, setFurnitureError] = useState<string | null>(null);
   const [furnitureSearch, setFurnitureSearch] = useState("");
+  // SC-27: per listing, does the photo show the listed item type? Approving a
+  // listing with photos needs an answer (lifecycle._guard_approve).
+  const [photoMatches, setPhotoMatches] = useState<Record<string, boolean>>({});
   const [furnitureStatusFilter, setFurnitureStatusFilter] =
     useState<FurnitureStatusFilter>("all");
+  // The admin's sign-off on a reported condition issue, per listing: required
+  // to approve it, or (review_condition) for a listing that is already live.
+  const [conditionSignoffs, setConditionSignoffs] = useState<
+    Record<string, { accepted: boolean; note: string }>
+  >({});
   const [pendingFurnitureId, setPendingFurnitureId] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState<{ id: string; reason: string } | null>(null);
   // An override that needs a reason (EPIC 14): which item, which action.
@@ -200,6 +219,7 @@ export default function AdminDashboard() {
     item: FurnitureView,
     action: FurnitureAction,
     reason?: string,
+    extra: Record<string, unknown> = {},
   ) {
     if (pendingFurnitureId) return;
     setPendingFurnitureId(item.id);
@@ -213,6 +233,7 @@ export default function AdminDashboard() {
           body: JSON.stringify({
             expected_status: item.status,
             reason,
+            ...extra,
           }),
         },
       );
@@ -292,6 +313,32 @@ export default function AdminDashboard() {
     (item) => item.status === "pending_review",
   ).length;
 
+  const conditionIssuesWaiting = furniture.filter(
+    (item) => conditionToReview(item).length > 0,
+  ).length;
+
+  function signoffFor(item: FurnitureView) {
+    return conditionSignoffs[item.id] ?? { accepted: false, note: "" };
+  }
+
+  function setSignoff(item: FurnitureView, change: Partial<{ accepted: boolean; note: string }>) {
+    setConditionSignoffs((current) => ({
+      ...current,
+      [item.id]: { ...signoffFor(item), ...change },
+    }));
+  }
+
+  // Nothing to sign off, or the tick and a note are both given.
+  function signoffReady(item: FurnitureView) {
+    const signoff = signoffFor(item);
+    return conditionToReview(item).length === 0 || (signoff.accepted && signoff.note.trim() !== "");
+  }
+
+  function signoffPayload(item: FurnitureView) {
+    if (conditionToReview(item).length === 0) return {};
+    return { conditionAccepted: true, conditionNote: signoffFor(item).note.trim() };
+  }
+
   const filteredUsers = useMemo(() => {
     const query = userSearch.trim().toLowerCase();
 
@@ -324,7 +371,9 @@ export default function AdminDashboard() {
 
       const matchesStatus =
         furnitureStatusFilter === "all" ||
-        item.status === furnitureStatusFilter;
+        (furnitureStatusFilter === "condition_issues"
+          ? conditionToReview(item).length > 0
+          : item.status === furnitureStatusFilter);
 
       return matchesQuery && matchesStatus;
     });
@@ -629,6 +678,8 @@ export default function AdminDashboard() {
         </Card>
       )}
 
+      {tab === "furniture" && <AdminReviewQueue />}
+
       {tab === "furniture" && (
         <Card className="admin-panel admin-panel-fullwidth">
           <div className="admin-panel-header">
@@ -663,6 +714,9 @@ export default function AdminDashboard() {
               }
             >
               <option value="all">All statuses</option>
+              <option value="condition_issues">
+                Condition issues waiting ({conditionIssuesWaiting})
+              </option>
               {FURNITURE_STATUSES.map((status) => (
                 <option key={status} value={status}>
                   {FURNITURE_STATUS_LABELS[status]}
@@ -762,17 +816,96 @@ export default function AdminDashboard() {
                     </label>
                   )}
 
+                  {item.allowedActions.includes("approve") &&
+                    (item.photos?.length ?? 0) > 0 && (
+                      <fieldset className="form-field">
+                        <legend>
+                          Does the photo show a {item.category ?? "listed item"}?
+                        </legend>
+                        {[true, false].map((answer) => (
+                          <label key={String(answer)}>
+                            <input
+                              type="radio"
+                              name={`photo-${item.id}`}
+                              checked={photoMatches[item.id] === answer}
+                              onChange={() =>
+                                setPhotoMatches((current) => ({
+                                  ...current,
+                                  [item.id]: answer,
+                                }))
+                              }
+                            />{" "}
+                            {answer
+                              ? "Yes"
+                              : "No, it shows something else (social workers will be asked to check)"}
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+
+                  {conditionToReview(item).length > 0 &&
+                    (item.allowedActions.includes("approve") ||
+                      item.allowedActions.includes("review_condition")) && (
+                      <fieldset className="form-field condition-review-box">
+                        <legend>Condition issue to review</legend>
+                        <p>
+                          The donor reported: {conditionToReview(item).join(", ")}. Social
+                          workers cannot request it until you sign off.
+                        </p>
+                        <ReportedIssue item={item} />
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={signoffFor(item).accepted}
+                            onChange={(event) => setSignoff(item, { accepted: event.target.checked })}
+                          />{" "}
+                          I have reviewed this issue
+                        </label>
+                        <label className="form-field">
+                          <span>Your note (shown to social workers)</span>
+                          <textarea
+                            value={signoffFor(item).note}
+                            maxLength={CONDITION_NOTE_MAX}
+                            placeholder="For example: odour aired out per donor; acceptable"
+                            onChange={(event) => setSignoff(item, { note: event.target.value })}
+                          />
+                        </label>
+                      </fieldset>
+                    )}
+
                   <div className="admin-furniture-actions">
                     {/* Buttons come from the server's allowedActions. */}
                     {item.allowedActions.includes("approve") && (
                       <Button
                         type="button"
-                        disabled={pendingFurnitureId === item.id}
+                        disabled={
+                          pendingFurnitureId === item.id ||
+                          !signoffReady(item) ||
+                          ((item.photos?.length ?? 0) > 0 &&
+                            photoMatches[item.id] === undefined)
+                        }
                         onClick={() =>
-                          runFurnitureAction(item, "approve")
+                          runFurnitureAction(item, "approve", undefined, {
+                            ...((item.photos?.length ?? 0) > 0
+                              ? { photoMatchesCategory: photoMatches[item.id] }
+                              : {}),
+                            ...signoffPayload(item),
+                          })
                         }
                       >
                         Approve listing
+                      </Button>
+                    )}
+
+                    {item.allowedActions.includes("review_condition") && (
+                      <Button
+                        type="button"
+                        disabled={pendingFurnitureId === item.id || !signoffReady(item)}
+                        onClick={() =>
+                          runFurnitureAction(item, "review_condition", undefined, signoffPayload(item))
+                        }
+                      >
+                        Sign off condition
                       </Button>
                     )}
 

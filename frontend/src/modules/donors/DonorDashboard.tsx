@@ -124,7 +124,10 @@ export default function DonorDashboard() {
                     )}
                   </div>
 
-                  <StatusBadge stage={donation.donorStage} />
+                  <StatusBadge
+                    stage={donation.donorStage}
+                    listed={donation.status === "available"}
+                  />
                 </Link>
               );
             })}

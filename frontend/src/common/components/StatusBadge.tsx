@@ -11,8 +11,9 @@ const STAGE_ICONS: Record<DonorStage, string> = {
 };
 
 type Props =
-  | { stage: DonorStage; status?: never }
-  | { status: string; stage?: never };
+  // listed: an approved item still in the "submitted" stage reads "Listed".
+  | { stage: DonorStage; status?: never; listed?: boolean }
+  | { status: string; stage?: never; listed?: never };
 
 export function StageIcon({ stage, size = 14 }: { stage: DonorStage; size?: number }) {
   return (
@@ -37,7 +38,7 @@ export default function StatusBadge(props: Props) {
     return (
       <span className={`status status-stage-${props.stage.replaceAll("_", "-")}`}>
         <StageIcon stage={props.stage} />
-        {STAGE_LABELS[props.stage]}
+        {props.listed && props.stage === "submitted" ? "Listed" : STAGE_LABELS[props.stage]}
       </span>
     );
   }

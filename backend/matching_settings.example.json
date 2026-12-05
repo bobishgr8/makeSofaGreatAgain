@@ -1,0 +1,79 @@
+{
+  "_note": "Placeholder values so the app starts. The real settings are private: put them in matching_settings.local.json or point MATCHING_SETTINGS_FILE at them.",
+  "category_lift_importance": {
+    "fridge": 0.6,
+    "washing_machine": 0.6,
+    "sofa": 0.6,
+    "bed": 0.6,
+    "storage": 0.6,
+    "table": 0.6,
+    "chair": 0.6,
+    "other": 0.6
+  },
+  "default_lift_importance": 0.6,
+  "bulky_side_cm": 200,
+  "small_side_cm": 50,
+  "size_adjustment": 0.1,
+  "high_lift_importance": 0.9,
+  "comfort_full_cm": 10,
+  "fit_share": 0.6,
+  "condition_shares": {
+    "brand_new": 1.0,
+    "like_new": 0.9,
+    "lightly_used": 0.8,
+    "well_used": 0.7,
+    "heavily_used": 0.5
+  },
+  "standard_weights": {
+    "size": 20,
+    "condition": 20,
+    "access": 20,
+    "proximity": 20,
+    "urgency": 20,
+    "ready": 0
+  },
+  "urgent_weights": {
+    "size": 20,
+    "condition": 20,
+    "access": 20,
+    "proximity": 20,
+    "urgency": 10,
+    "ready": 10
+  },
+  "no_transport_penalty": 1,
+  "local_delivery_km": 5,
+  "min_score": 30,
+  "priority_urgency": {
+    "urgent": 1.0,
+    "high": 0.6,
+    "standard": 0.0
+  },
+  "urgent_days": 5,
+  "relaxed_days": 20,
+  "far_km": 25,
+  "missing_points": {
+    "space": 1,
+    "item_size": 1,
+    "case_area": 1,
+    "item_area": 1,
+    "case_access": 1,
+    "entrance_width": 1,
+    "exactness": 1,
+    "dismantling": 1,
+    "pickup_access": 1,
+    "available_from": 1,
+    "collect_by": 1,
+    "deliver_by": 1
+  },
+  "max_demerit": 10,
+  "partial_share": 0.4,
+  "opening_clearance_cm": 1,
+  "borderline_cm": 3,
+  "lift_door_cm": 85,
+  "lift_depth_cm": 150,
+  "tight_fit_cm": 1,
+  "approximate_margin_cm": 3,
+  "base_height_tolerance_cm": 3,
+  "preference_penalty": 1,
+  "contested_penalty": 1
+}

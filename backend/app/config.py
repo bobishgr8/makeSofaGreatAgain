@@ -1,7 +1,10 @@
 from flask import Blueprint, current_app, jsonify, request
 
 from .auth import require_auth
+from .categories import CATEGORY_LABELS, CATEGORY_SYNONYMS, category_for  # noqa: F401
 from .firebase import get_db
+from .rules import CONDITION_ISSUES, ISSUE_TEXT_MAX
+from .scoring import CONDITIONS
 
 config_bp = Blueprint("config", __name__, url_prefix="/api/config")
 
@@ -35,21 +38,6 @@ FORM_FIELD_KEYS = {
 }
 
 FORM_FIELDS_DOC = ("platformConfig", "formFields")
-
-# The categories the donor and case forms pick from (served as categoryLabels by
-# GET /api/config), with the wording used in WhatsApp announcements.
-# PRD EPIC 1 lists these eight; per-category questions live in
-# frontend/src/common/donationSpec.ts.
-CATEGORY_LABELS = {
-    "washing_machine": "washing machine / dryer",
-    "fridge": "fridge",
-    "sofa": "sofa",
-    "table": "table / study desk",
-    "chair": "chair",
-    "bed": "bed",
-    "storage": "wardrobe / cabinet / bookshelf",
-    "other": "furniture item",
-}
 
 # Each one needs a centre in scoring.NEIGHBOURHOOD_CENTROIDS.
 NEIGHBOURHOODS = [
@@ -120,6 +108,8 @@ def get_config():
         "modelNumber": "",
         "details": {},
         "condition": "",
+        # "Does it need any repair before use?": "yes" / "no", blank until answered.
+        "needsRepair": "",
         "conditionNotes": "",
         "quantity": 1,
         "widthCm": "",
@@ -141,8 +131,12 @@ def get_config():
         "whatsapp": "",
         "safeToUse": False,
         "offeredFree": False,
-        "petHousehold": False,
-        "smokingHousehold": False,
+        # "yes" / "no"; blank until the donor answers (never a default "no").
+        "petHousehold": "",
+        "smokingHousehold": "",
+        "dimensionsApproximate": "",
+        "availableFrom": "now",
+        "availableFromDate": "",
         "contactConsent": False,
         "deliveryCostAcknowledged": False,
     }
@@ -153,6 +147,22 @@ def get_config():
         "initialDraft": initial_draft,
         "formFields": get_form_fields(),
         "logisticsEstimates": LOGISTICS_ESTIMATES,
+        # The "Yes" follow-ups on the bed / sofa stains question (rules.py is the one source).
+        "conditionIssues": [
+            {"value": key, "label": label, "short": short, "kind": kind}
+            for key, (label, short, kind) in CONDITION_ISSUES.items()
+        ],
+        "conditionIssueTextMax": ISSUE_TEXT_MAX,
+        # The condition scale with its definitions (scoring.CONDITIONS is the one source).
+        "conditionOptions": [
+            {"value": value, "label": label, "definition": definition}
+            for value, (label, definition, _) in CONDITIONS.items()
+        ],
+        "pestTreatment": [
+            {"value": "treated", "label": "Yes, treated"},
+            {"value": "not_treated", "label": "Not treated"},
+            {"value": "not_sure", "label": "Not sure"},
+        ],
         # The team's WhatsApp number for the Help page, digits only (HELP_WHATSAPP).
         "helpWhatsapp": "".join(ch for ch in (current_app.config.get("HELP_WHATSAPP") or "") if ch.isdigit()),
     })

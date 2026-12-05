@@ -1,3 +1,4 @@
+import { ReportedIssue } from "../../../common/conditionIssues";
 import { Link, useNavigate } from "react-router-dom";
 
 import Button from "../../../common/components/Button";
@@ -5,10 +6,11 @@ import StatusBadge from "../../../common/components/StatusBadge";
 import { formatDate } from "../../../common/dates";
 import { itemFacts } from "../../../common/donationSpec";
 import { CONDITION_LABELS, type FurnitureView } from "../../../common/dto/FurnitureDTO";
-import { dimensionsLabel, primaryPhoto } from "../useDonorFurniture";
+import ClarificationsCard from "../ClarificationsCard";
+import { dimensionsLabel, primaryPhoto, type StageViewProps } from "../useDonorFurniture";
 
 // State 1: the donation is in (pending review or approved); no match yet.
-export default function SubmittedView({ item }: { item: FurnitureView }) {
+export default function SubmittedView({ item, onChange }: StageViewProps) {
   const navigate = useNavigate();
   const photo = primaryPhoto(item);
 
@@ -21,7 +23,7 @@ export default function SubmittedView({ item }: { item: FurnitureView }) {
           <div className="donor-item-photo" />
         )}
         <div className="donor-item-status">
-          <StatusBadge stage="submitted" />
+          <StatusBadge stage="submitted" listed={item.status === "available"} />
           {item.submittedAt && <small>Submitted on {formatDate(item.submittedAt)}</small>}
         </div>
       </div>
@@ -36,6 +38,8 @@ export default function SubmittedView({ item }: { item: FurnitureView }) {
           <p>We are looking for a match. Stay tuned!</p>
         </div>
       </div>
+
+      <ClarificationsCard item={item} onChange={onChange} />
 
       {item.allowedActions.includes("cancel_request") && (
         <Button
@@ -65,6 +69,7 @@ export function DetailsCard({ item }: { item: FurnitureView }) {
       {itemFacts(item).map((fact) => (
         <DetailRow key={fact.label} label={fact.label} value={fact.value} />
       ))}
+      <ReportedIssue item={item} />
       <DetailRow label="Dimensions" value={dimensionsLabel(item)} />
       <DetailRow label="Pick up location" value={item.private?.pickupAddress} />
       {item.private?.postalCode && (

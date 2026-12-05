@@ -1,3 +1,4 @@
+import { ReportedIssue } from "../../common/conditionIssues";
 import Card from "../../common/components/Card";
 import StatusBadge from "../../common/components/StatusBadge";
 import type { Furniture } from "../../common/dto/FurnitureDTO";
@@ -46,6 +47,8 @@ export default function FurnitureCard({
             {item.subcategory ?? item.category} ·{" "}
             {item.location?.district ?? "ReFurbish network"}
           </p>
+
+          <ReportedIssue item={item} />
 
           {dimensionLabel && (
             <small>{dimensionLabel}</small>

@@ -10,8 +10,15 @@ import { prepareForUpload } from "../../common/images";
 import { useFormConfig, type FormConfig } from "../../app/FormConfigContext";
 import { addDays, todaySgt } from "../../common/dates";
 import {
+  ConditionIssueFields,
+  issueAnswersError,
+  issueDetails,
+  NO_ISSUE_ANSWERS,
+  reportsIssue,
+  type IssueAnswers,
+} from "../../common/conditionIssues";
+import {
   applicableDetails,
-  CONDITION_OPTIONS,
   MIN_COLLECTION_DAYS,
   missingDetail,
   questionsFor,
@@ -49,8 +56,10 @@ function isValidNumber(value: string) {
 }
 
 export default function FurnitureForm() {
-  const { config, categoryLabels, neighbourhoods, initialDraft } =
+  const { config, categoryLabels, neighbourhoods, initialDraft, conditionIssueTextMax, conditionOptions } =
     useFormConfig();
+  // The follow-ups when the bed / sofa stains question is answered "Yes".
+  const [issueAnswers, setIssueAnswers] = useState<IssueAnswers>(NO_ISSUE_ANSWERS);
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState<Draft>(() => ({
     // Client defaults first, so fields an older server config lacks still exist.
@@ -85,6 +94,7 @@ export default function FurnitureForm() {
 
   function chooseCategory(category: string) {
     setOtherType(false);
+    setIssueAnswers(NO_ISSUE_ANSWERS);
     setDraft((current) => ({
       ...current,
       category,
@@ -191,13 +201,27 @@ export default function FurnitureForm() {
       )
         return `Brand and model number must be at most ${MAX_BRAND_LENGTH} characters.`;
 
+      if (!draft.needsRepair) return "Tell us whether it needs any repair before use.";
+
       const unanswered = missingDetail(draft.category, draft.details);
       if (unanswered) return `Please answer: ${unanswered}`;
+
+      if (reportsIssue(draft.category, draft.details)) {
+        const issueError = issueAnswersError(issueAnswers, conditionIssueTextMax);
+        if (issueError) return issueError;
+      }
+
+      if (
+        (config.petHousehold && !draft.petHousehold) ||
+        (config.smokingHousehold && !draft.smokingHousehold)
+      )
+        return "Tell us whether the item has been in a home with pets or smoking.";
 
       const badNumber = questions.find(
         (question) =>
           question.kind === "number" &&
           (draft.details[question.key] ?? "").trim() !== "" &&
+          draft.details[question.key] !== NOT_SURE &&
           !(Number(draft.details[question.key]) > 0),
       );
       if (badNumber) return `${badNumber.label} must be a positive number.`;
@@ -245,6 +269,13 @@ export default function FurnitureForm() {
         !draft.collectionDeadline
       )
         return "Choose the collection deadline.";
+      if (config.widthCm && !draft.dimensionsApproximate)
+        return "Tell us whether the measurements are exact or approximate.";
+      if (draft.availableFrom === "date") {
+        if (!draft.availableFromDate) return "Choose the date the item can be handed over from.";
+        if (draft.availableFromDate > draft.expectedDeliveryDate)
+          return "The item must be available before its collect-by date.";
+      }
     }
 
     if (step === 3) {
@@ -338,7 +369,11 @@ export default function FurnitureForm() {
           subcategory: draft.subcategory.trim() || null,
           brand: draft.brand.trim() || null,
           modelNumber: draft.modelNumber.trim() || null,
-          details: applicableDetails(draft.category, draft.details),
+          details: {
+            ...applicableDetails(draft.category, draft.details),
+            ...(reportsIssue(draft.category, draft.details) ? issueDetails(issueAnswers) : {}),
+            needsRepair: draft.needsRepair === "yes" ? "Yes" : "No",
+          },
           condition: draft.condition,
           conditionNotes: draft.conditionNotes,
           quantity: draft.quantity,
@@ -347,6 +382,9 @@ export default function FurnitureForm() {
             depth: Number(draft.depthCm),
             height: Number(draft.heightCm),
           },
+          dimensionsApproximate: draft.dimensionsApproximate
+            ? draft.dimensionsApproximate === "approximate"
+            : null,
           photos: uploadedPhotos,
           location: { city: "ReFurbish", district: draft.neighbourhood },
           collection: {
@@ -362,12 +400,14 @@ export default function FurnitureForm() {
                 ? draft.collectionDeadline
                 : null,
             availability: draft.availability,
+            availableFrom:
+              draft.availableFrom === "date" ? draft.availableFromDate : draft.availableFrom,
           },
           safety: {
             donorConfirmedSafe: draft.safeToUse,
             offeredFree: draft.offeredFree,
-            petHousehold: draft.petHousehold,
-            smokingHousehold: draft.smokingHousehold,
+            petHousehold: draft.petHousehold || null,
+            smokingHousehold: draft.smokingHousehold || null,
           },
         }),
       });
@@ -511,23 +551,31 @@ export default function FurnitureForm() {
                 </div>
               )}
               {config.condition && (
-                <FormField label="Condition">
-                  <select
-                    value={draft.condition}
-                    onChange={(event) =>
-                      update("condition", event.target.value)
-                    }
-                    required
-                  >
-                    <option value="">Choose one</option>
-                    {CONDITION_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </FormField>
+                <fieldset className="choice-field wide">
+                  <legend>Condition</legend>
+                  {conditionOptions.map((option) => (
+                    <label key={option.value} className="condition-option">
+                      <input
+                        type="radio"
+                        name="condition"
+                        value={option.value}
+                        checked={draft.condition === option.value}
+                        onChange={() => update("condition", option.value)}
+                        required
+                      />{" "}
+                      <strong>{option.label}</strong>
+                      <span className="muted-text"> — {option.definition}</span>
+                    </label>
+                  ))}
+                </fieldset>
               )}
+              <div className="wide">
+                <YesNo
+                  label="Does it need any repair before use?"
+                  value={draft.needsRepair}
+                  onChange={(value) => update("needsRepair", value)}
+                />
+              </div>
               {config.quantity && (
                 <FormField label="Quantity">
                   <input
@@ -569,34 +617,27 @@ export default function FurnitureForm() {
                     onChange={(value) => updateDetail(question.key, value)}
                   />
                 ))}
+                {reportsIssue(draft.category, draft.details) && (
+                  <ConditionIssueFields value={issueAnswers} onChange={setIssueAnswers} />
+                )}
               </div>
             )}
             {(config.petHousehold || config.smokingHousehold) && (
               <fieldset className="choice-field">
                 <legend>Household disclosures</legend>
                 {config.petHousehold && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draft.petHousehold}
-                      onChange={(event) =>
-                        update("petHousehold", event.target.checked)
-                      }
-                    />{" "}
-                    This item came from a home with pets
-                  </label>
+                  <YesNo
+                    label="Has this item been in a home with pets?"
+                    value={draft.petHousehold}
+                    onChange={(value) => update("petHousehold", value)}
+                  />
                 )}
                 {config.smokingHousehold && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draft.smokingHousehold}
-                      onChange={(event) =>
-                        update("smokingHousehold", event.target.checked)
-                      }
-                    />{" "}
-                    This item came from a smoking household
-                  </label>
+                  <YesNo
+                    label="Has this item been in a home where people smoke?"
+                    value={draft.smokingHousehold}
+                    onChange={(value) => update("smokingHousehold", value)}
+                  />
                 )}
               </fieldset>
             )}
@@ -692,6 +733,27 @@ export default function FurnitureForm() {
                 </FormField>
               )}
             </div>
+            {config.widthCm && (
+              <fieldset className="choice-field">
+                <legend>How were these measured?</legend>
+                <label>
+                  <input
+                    type="radio"
+                    checked={draft.dimensionsApproximate === "exact"}
+                    onChange={() => update("dimensionsApproximate", "exact")}
+                  />{" "}
+                  Measured with a tape
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    checked={draft.dimensionsApproximate === "approximate"}
+                    onChange={() => update("dimensionsApproximate", "approximate")}
+                  />{" "}
+                  Estimated / approximate
+                </label>
+              </fieldset>
+            )}
             <div className="form-grid">
               {config.neighbourhood && (
                 <FormField label="Neighbourhood">
@@ -811,6 +873,40 @@ export default function FurnitureForm() {
                 </FormField>
               )}
             </div>
+            <fieldset className="choice-field">
+              <legend>When can the item be handed over?</legend>
+              <label>
+                <input
+                  type="radio"
+                  checked={draft.availableFrom === "now"}
+                  onChange={() => update("availableFrom", "now")}
+                />{" "}
+                Any time now
+              </label>
+              <label>
+                <input
+                  type="radio"
+                  checked={draft.availableFrom === "date"}
+                  onChange={() => update("availableFrom", "date")}
+                />{" "}
+                From a later date
+              </label>
+              <label>
+                <input
+                  type="radio"
+                  checked={draft.availableFrom === "not_sure"}
+                  onChange={() => update("availableFrom", "not_sure")}
+                />{" "}
+                Not sure yet
+              </label>
+              {draft.availableFrom === "date" && (
+                <input
+                  type="date"
+                  value={draft.availableFromDate}
+                  onChange={(event) => update("availableFromDate", event.target.value)}
+                />
+              )}
+            </fieldset>
             {config.deadlineType && (
               <fieldset className="choice-field">
                 <legend>Collection deadline</legend>
@@ -1027,17 +1123,31 @@ function DetailQuestion({
     );
   }
   if (question.kind === "number") {
+    const notSure = value === NOT_SURE;
     return (
-      <FormField label={question.unit ? `${label} (${question.unit})` : label}>
-        <input
-          type="number"
-          min={0}
-          step="any"
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          required={!question.optional}
-        />
-      </FormField>
+      <div>
+        <FormField label={question.unit ? `${label} (${question.unit})` : label}>
+          <input
+            type="number"
+            min={0}
+            step="any"
+            value={notSure ? "" : value}
+            disabled={notSure}
+            onChange={(event) => onChange(event.target.value)}
+            required={!question.optional && !notSure}
+          />
+        </FormField>
+        {question.allowNotSure && (
+          <label>
+            <input
+              type="checkbox"
+              checked={notSure}
+              onChange={(event) => onChange(event.target.checked ? NOT_SURE : "")}
+            />{" "}
+            Not sure
+          </label>
+        )}
+      </div>
     );
   }
   return (
@@ -1049,6 +1159,31 @@ function DetailQuestion({
           onChange={(event) => onChange(event.target.value)}
         />
       </FormField>
+    </div>
+  );
+}
+
+const NOT_SURE = "Not sure";
+
+// A required Yes / No answer: nothing is chosen until the donor picks one.
+function YesNo({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: "" | "yes" | "no";
+  onChange: (value: "yes" | "no") => void;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label}>
+      <span>{label}</span>{" "}
+      <label>
+        <input type="radio" checked={value === "yes"} onChange={() => onChange("yes")} /> Yes
+      </label>{" "}
+      <label>
+        <input type="radio" checked={value === "no"} onChange={() => onChange("no")} /> No
+      </label>
     </div>
   );
 }

@@ -18,8 +18,11 @@ from datetime import date, datetime, timedelta, timezone
 
 from firebase_admin import firestore
 
-from .scoring import category_key, need_for
-from .validation import SINGAPORE, clean_text, parse_delivery_date, validate_furniture
+from . import rules
+from .scoring import PRIORITY_RANK, category_key, need_for
+from .validation import (
+    SINGAPORE, clean_text, condition_issue_errors, parse_delivery_date, validate_furniture,
+)
 
 COLLECTION = "furniture"
 HISTORY = "statusHistory"
@@ -75,6 +78,9 @@ TRANSITIONS = {
     ("pending_review", "approve"): Transition("available", {"admin"}, False),
     ("pending_review", "reject"): Transition("rejected", {"admin"}, True),
     ("available", "flag_for_review"): Transition("pending_review", {"admin"}, False),
+    # A live listing's reported condition issue, signed off by an admin
+    # (rules.condition_review_issues). The status does not change.
+    ("available", "review_condition"): Transition("available", {"admin"}, False),
     # Admin override (EPIC 14): take a live listing down, with a reason.
     ("available", "withdraw_listing"): Transition("withdrawn", {"admin"}, True),
     ("pending_review", "cancel_request"): Transition("withdrawn", {"donor"}, True),
@@ -110,7 +116,21 @@ for _status in ACTIVE_MATCH_STATUSES:
     TRANSITIONS[(_status, "join_waitlist")] = Transition(_status, {"social_worker"}, False)
     TRANSITIONS[(_status, "leave_waitlist")] = Transition(_status, {"social_worker"}, False)
 
+# Swap request ("suggest, don't take"): a more urgent case asks the case holding
+# an item to hand it over, while the donor has not yet connected and nothing
+# else suits the urgent case. The holder's worker decides. The status does not
+# change.
+TRANSITIONS[("matched", "request_swap")] = Transition("matched", {"social_worker"}, False)
+TRANSITIONS[("matched", "accept_swap")] = Transition("matched", {"social_worker"}, False)
+TRANSITIONS[("matched", "decline_swap")] = Transition("matched", {"social_worker"}, False)
+TRANSITIONS[("matched", "lapse_swap")] = Transition("matched", {"system"}, False)
+SWAP_DAYS = 3
+
 MAX_WAITLIST = 10
+# Ended matches kept on an item (the social worker's "Cancelled" view).
+ENDED_MATCHES_KEPT = 20
+ENDED_VISIBLE_DAYS = 30
+ALREADY_REQUESTED = "Already requested by another worker. You can join the waitlist."
 WAITLIST_DAYS = 30
 
 # Actions whose actor is not yet a party to the item, and the statuses they apply to.
@@ -118,6 +138,7 @@ OPEN_ACTIONS = {
     "accept_match": {"available"},
     "join_waitlist": set(ACTIVE_MATCH_STATUSES),
     "leave_waitlist": set(ACTIVE_MATCH_STATUSES),
+    "request_swap": {"matched"},
 }
 
 # What a signed-in person can be offered. Mirrored by FURNITURE_ACTIONS in
@@ -130,15 +151,15 @@ CLIENT_ACTIONS = tuple(
 
 Decision = namedtuple(
     "Decision",
-    "to item_updates case_updates notify_uids reason history_extra private_updates",
-    defaults=(None,),
+    "to item_updates case_updates notify_uids reason history_extra private_updates other_case_updates",
+    defaults=(None, None),
 )
 
 CANCELLED_STATUSES = {"rejected", "withdrawn"}
 EDITABLE_STATUSES = {"pending_review", "available"}
 
 # Changing any of these on an approved item sends it back for review.
-CONTENT_FIELDS = {"title", "condition", "conditionNotes", "dimensionsCm"}
+CONTENT_FIELDS = {"title", "condition", "conditionNotes", "dimensionsCm", "dimensionsApproximate"}
 
 REASON_MAX_LEN = 500
 # Items are no longer withdrawn near their delivery date, but some were before.
@@ -167,6 +188,10 @@ PUBLIC_FIELDS = (
     "photos",
     "location",
     "dimensionsCm",
+    "dimensionsApproximate",
+    "photoCheck",
+    # The admin's sign-off on a reported condition issue: issues, note, time.
+    "conditionReview",
     "collection",
     "safety",
     "createdAt",
@@ -175,6 +200,8 @@ PUBLIC_FIELDS = (
 
 # Extra fields for the donor who owns the item and for admins.
 PARTY_FIELDS = (
+    # Questions social workers asked the donor (SC-19): the donor answers them.
+    "clarifications",
     "expectedDeliveryDate",
     "thankYouSentAt",
     "cancelReason",
@@ -213,7 +240,18 @@ def has_proposal(item):
 
 
 def waitlist(item):
-    return (item or {}).get("waitlist") or []
+    """The queue in serving order: case priority (urgent, high, standard),
+    then time joined. Entries made before priority was stored count as
+    standard. Sorting is stable, so equal priorities keep their joining order."""
+    entries = (item or {}).get("waitlist") or []
+    # A case that handed the item over in a swap is served first.
+    return sorted(entries, key=lambda entry: (
+        not entry.get("swappedOut"), PRIORITY_RANK.get(entry.get("priority") or "standard", 2)
+    ))
+
+
+def swap_request(item):
+    return (item or {}).get("swapRequest") or {}
 
 
 def waitlist_position(item, uid):
@@ -282,15 +320,29 @@ def _offered(action, item, user):
     if action == "accept_match":
         return user.get("approval") == "approved" and item.get("donorId") != user.get("uid")
     if action == "join_waitlist":
+        # Per case, so a worker holding the item for one family can still
+        # queue another; _guard_join_waitlist checks the case itself.
         return (
             user.get("approval") == "approved"
             and item.get("donorId") != user.get("uid")
-            and active_match(item).get("socialWorkerId") != user.get("uid")
-            and waitlist_position(item, user.get("uid")) is None
             and len(waitlist(item)) < MAX_WAITLIST
         )
     if action == "leave_waitlist":
         return waitlist_position(item, user.get("uid")) is not None
+    if action == "request_swap":
+        # Priority and supply depend on the case: matching sets swapAvailable.
+        return (
+            user.get("approval") == "approved"
+            and item.get("donorId") != user.get("uid")
+            and not is_connected(item)
+            and not swap_request(item)
+        )
+    if action in ("accept_swap", "decline_swap"):
+        return (
+            bool(swap_request(item))
+            and active_match(item).get("socialWorkerId") == user.get("uid")
+            and (action == "decline_swap" or not is_connected(item))
+        )
     if action == "connect":
         return not is_connected(item)
     if action == "rematch":
@@ -302,6 +354,8 @@ def _offered(action, item, user):
         return not has_proposal(item)
     if action in ("confirm_logistics", "rearrange_logistics"):
         return has_proposal(item)
+    if action == "review_condition":
+        return bool(rules.condition_review_issues(item)) and not rules.condition_signed_off(item)
     return True
 
 
@@ -341,8 +395,8 @@ def ineligible_reason(item, case, today: date, ignore_status=False):
         return "This case does not need this kind of furniture"
     if category_key(item) in {**(case.get("fulfilment") or {}), **(case.get("delivered") or {})}:
         return "This case already has a match for this need"
-    # Size is not a filter: a too-big item is suggested as a weak match
-    # (scoring.size_fit), and the social worker decides.
+    # Item-level checks (size, condition, access...) are not filters here: they
+    # give a verdict in rules.evaluate, so the item is still shown with a reason.
     return None
 
 
@@ -357,6 +411,33 @@ def is_connect_overdue(item, now):
     )
 
 
+def _check_verdict(item, case, today, payload):
+    """Only a shown (eligible) pairing can be requested: a hidden one never, and
+    one waiting for an admin only once the admin has cleared it."""
+    result = rules.evaluate(item, case, today)
+    open_checks = rules.blocking(result["checks"])
+    if result["verdict"] == rules.INELIGIBLE:
+        reasons = [c["reason"] for c in open_checks if c["verdict"] == rules.INELIGIBLE]
+        raise LifecycleError(400, "Not eligible: " + "; ".join(reasons))
+    if result["verdict"] == rules.NEEDS_REVIEW:
+        raise LifecycleError(409, "Waiting for an admin to review: " + "; ".join(c["reason"] for c in open_checks))
+
+
+def _acknowledged(item, case, now, payload):
+    """History detail: the notes shown on the card that the social worker
+    accepted by requesting (and any review checks they confirmed)."""
+    checks = rules.evaluate(
+        {**item, "status": "available"}, case, now.astimezone(SINGAPORE).date()
+    )["checks"]
+    out = {}
+    notes = [c["rule"] for c in checks if c.get("verdict") == rules.ELIGIBLE]
+    if notes:
+        out["acceptedNotes"] = notes
+    if payload.get("reviewConfirmed") is True:
+        out["reviewedRules"] = [c["rule"] for c in rules.blocking(checks)]
+    return out
+
+
 def _guard_accept_match(item, user, payload, ctx, now):
     if user.get("approval") != "approved":
         raise LifecycleError(403, "Your social worker account is awaiting admin approval")
@@ -368,9 +449,11 @@ def _guard_accept_match(item, user, payload, ctx, now):
     profile = ctx.get("profile") or {}
     if not profile.get("organisation") or not profile.get("whatsapp"):
         raise LifecycleError(400, "Add your organisation and WhatsApp number first")
-    message = ineligible_reason(item, case, now.astimezone(SINGAPORE).date())
+    today = now.astimezone(SINGAPORE).date()
+    message = ineligible_reason(item, case, today)
     if message:
         raise LifecycleError(400, message)
+    _check_verdict(item, case, today, payload)
 
 
 def _guard_join_waitlist(item, user, payload, ctx, now):
@@ -390,14 +473,88 @@ def _guard_join_waitlist(item, user, payload, ctx, now):
         raise LifecycleError(409, "This case is already on the waitlist", current_status=item.get("status"))
     if len(waitlist(item)) >= MAX_WAITLIST:
         raise LifecycleError(409, "The waitlist for this item is full")
-    message = ineligible_reason(item, case, now.astimezone(SINGAPORE).date(), ignore_status=True)
+    today = now.astimezone(SINGAPORE).date()
+    message = ineligible_reason(item, case, today, ignore_status=True)
     if message:
         raise LifecycleError(400, message)
+    _check_verdict({**item, "status": "available"}, case, today, payload)
+
+
+def _own_entries(item, user, payload):
+    """The caller's waitlist entries this leave applies to: the one for
+    payload["caseId"] when given, else all of them."""
+    case_id = (payload or {}).get("caseId")
+    return [
+        entry for entry in waitlist(item)
+        if entry.get("socialWorkerId") == user.get("uid") and (not case_id or entry.get("caseId") == case_id)
+    ]
 
 
 def _guard_leave_waitlist(item, user, payload, ctx, now):
-    if waitlist_position(item, user.get("uid")) is None:
+    if not _own_entries(item, user, payload):
         raise LifecycleError(409, "You are not on the waitlist", current_status=item.get("status"))
+
+
+def _case_rank(case):
+    return PRIORITY_RANK.get((case or {}).get("priority") or "standard", PRIORITY_RANK["standard"])
+
+
+def swap_blocker(item, case, holder_case, alternatives):
+    """Why ``case`` may not ask for ``item`` in a swap, or None when it may.
+    ``alternatives``: how many other available items suit the case's need."""
+    if is_connected(item):
+        return "The donor has already connected with the other household"
+    if swap_request(item):
+        return "Someone has already asked for this item"
+    if not holder_case or holder_case.get("id") == case.get("id"):
+        return "This item is already matched to this case"
+    if _case_rank(case) >= _case_rank(holder_case):
+        return "Only a more urgent case can ask for a swap"
+    if alternatives:
+        return "Other suitable items are available for this case"
+    return None
+
+
+def _guard_request_swap(item, user, payload, ctx, now):
+    if user.get("approval") != "approved":
+        raise LifecycleError(403, "Your social worker account is awaiting admin approval")
+    if is_owner(user, item):
+        raise LifecycleError(403, "You cannot request your own donation")
+    case = ctx.get("case")
+    if not case or case.get("socialWorkerId") != user.get("uid"):
+        raise LifecycleError(404, "Case not found")
+    profile = ctx.get("profile") or {}
+    if not profile.get("organisation") or not profile.get("whatsapp"):
+        raise LifecycleError(400, "Add your organisation and WhatsApp number first")
+    blocker = swap_blocker(item, case, ctx.get("holder_case"), ctx.get("alternatives", 0))
+    if blocker:
+        raise LifecycleError(409, blocker, current_status=item.get("status"))
+    today = now.astimezone(SINGAPORE).date()
+    message = ineligible_reason(item, case, today, ignore_status=True)
+    if message:
+        raise LifecycleError(400, message)
+    _check_verdict({**item, "status": "available"}, case, today, payload)
+
+
+def _guard_answer_swap(item, user, payload, ctx, now):
+    if not swap_request(item):
+        raise LifecycleError(409, "There is no swap request", current_status=item.get("status"))
+    if active_match(item).get("socialWorkerId") != user.get("uid"):
+        raise LifecycleError(403, "This action is not available")
+
+
+def _guard_accept_swap(item, user, payload, ctx, now):
+    _guard_answer_swap(item, user, payload, ctx, now)
+    if is_connected(item):
+        raise LifecycleError(409, "The donor has already connected, so the item can no longer be swapped")
+    if not ctx.get("swap_case") or ctx["swap_case"].get("status") != "open":
+        raise LifecycleError(409, "The other case is no longer open")
+
+
+def _guard_lapse_swap(item, user, payload, ctx, now):
+    requested = swap_request(item).get("requestedAt")
+    if not requested or now - requested < timedelta(days=SWAP_DAYS):
+        raise LifecycleError(409, "The swap request is still open")
 
 
 def _guard_connect(item, user, payload, ctx, now):
@@ -461,10 +618,73 @@ def _guard_needs_proposal(item, user, payload, ctx, now):
         raise LifecycleError(403, "This action is not available")
 
 
+CONDITION_NOTE_MAX = 500
+
+
+def _guard_condition_signoff(item, payload):
+    """A reported condition issue that needs review (rules.condition_review_issues)
+    must be seen by an admin: ticked as reviewed, with a note."""
+    if not rules.condition_review_issues(item):
+        return
+    note = payload.get("conditionNote")
+    if payload.get("conditionAccepted") is not True or not isinstance(note, str) or not note.strip():
+        raise LifecycleError(
+            400,
+            "Review the reported condition: tick that you have reviewed it and add a note, or reject the listing",
+        )
+    if len(note) > CONDITION_NOTE_MAX:
+        raise LifecycleError(400, f"Keep the condition note to {CONDITION_NOTE_MAX} characters")
+
+
+def _condition_signoff(item, payload, now):
+    """Item updates recording the admin's sign-off, or {} when nothing needed one."""
+    issues = rules.condition_review_issues(item)
+    if not issues:
+        return {}
+    return {"conditionReview": {"issues": issues, "note": payload["conditionNote"].strip(), "at": now.isoformat()}}
+
+
+def _guard_approve(item, user, payload, ctx, now):
+    """SC-27: the admin says whether the photo shows the item type listed, and
+    signs off any reported condition issue that needs review."""
+    if item.get("photos") and not isinstance(payload.get("photoMatchesCategory"), bool):
+        raise LifecycleError(400, "Confirm whether the photo shows the item type listed")
+    _guard_condition_signoff(item, payload)
+
+
+def _effect_approve(item, user, payload, ctx, now):
+    # Recorded, never acted on by changing the category (rules.photo flags it).
+    matches = payload.get("photoMatchesCategory")
+    check = None if not isinstance(matches, bool) else "matches" if matches else "mismatch"
+    signoff = _condition_signoff(item, payload, now)
+    return {"photoCheck": check, **signoff}, None, [item.get("donorId")], {"photoCheck": check, **signoff}, None
+
+
+def _guard_review_condition(item, user, payload, ctx, now):
+    """A live listing approved before condition sign-off existed (or whose
+    answers changed): the admin signs off without taking it down."""
+    if not rules.condition_review_issues(item):
+        raise LifecycleError(403, "There is no reported condition to review")
+    if rules.condition_signed_off(item):
+        raise LifecycleError(409, "This condition has already been reviewed")
+    _guard_condition_signoff(item, payload)
+
+
+def _effect_review_condition(item, user, payload, ctx, now):
+    signoff = _condition_signoff(item, payload, now)
+    return signoff, None, [], signoff, None
+
+
 GUARDS = {
+    "approve": _guard_approve,
+    "review_condition": _guard_review_condition,
     "accept_match": _guard_accept_match,
     "join_waitlist": _guard_join_waitlist,
     "leave_waitlist": _guard_leave_waitlist,
+    "request_swap": _guard_request_swap,
+    "accept_swap": _guard_accept_swap,
+    "decline_swap": _guard_answer_swap,
+    "lapse_swap": _guard_lapse_swap,
     "connect": _guard_connect,
     "rematch": _guard_rematch,
     "lapse_match": _guard_lapse_match,
@@ -488,6 +708,31 @@ def _others(item, user):
     return [uid for uid in uids if uid and uid != user.get("uid")]
 
 
+def _fulfilment_for(item, case):
+    """Case updates for a new match. An item that covers only some of the parts
+    a need asks for (a frame without the mattress) is recorded under
+    ``partial`` and the need stays open for the rest; otherwise it fills
+    ``fulfilment`` as before."""
+    need = need_for(item, case) or {}
+    category = category_key(item)
+    if need.get("components") and rules.remaining_parts(need, case, item["id"]):
+        result = rules.covered_parts(item, need, case)
+        if result and result[1]:
+            partial = dict(case.get("partial") or {})
+            partial[category] = {**(partial.get(category) or {}), item["id"]: result[0]}
+            return {"partial": partial}
+    return {"fulfilment": {**(case.get("fulfilment") or {}), category: item["id"]}}
+
+
+def _without_partial(item, case):
+    partial = {}
+    for category, held in (case.get("partial") or {}).items():
+        kept = {item_id: parts for item_id, parts in (held or {}).items() if item_id != item["id"]}
+        if kept:
+            partial[category] = kept
+    return partial
+
+
 def _case_slot_freed(item, ctx):
     case = ctx.get("case")
     if not case:
@@ -497,16 +742,23 @@ def _case_slot_freed(item, ctx):
         for key, value in (case.get("fulfilment") or {}).items()
         if value != item["id"]
     }
-    return {"fulfilment": fulfilment}
+    updates = {"fulfilment": fulfilment}
+    if case.get("partial"):
+        updates["partial"] = _without_partial(item, case)
+    return updates
 
 
 def _case_slot_delivered(item, ctx):
     """The need is filled for good: it leaves ``fulfilment`` (so the case is no
-    longer locked) and is kept under ``delivered`` (so it is not matched again)."""
+    longer locked) and is kept under ``delivered`` (so it is not matched again).
+    A partial item stays under ``partial`` instead: the rest is still needed."""
     case = ctx.get("case")
     if not case:
         return None
-    delivered = {**(case.get("delivered") or {}), category_key(item): item["id"]}
+    category = category_key(item)
+    if item["id"] in ((case.get("partial") or {}).get(category) or {}):
+        return {"fulfilment": _case_slot_freed(item, ctx)["fulfilment"]}
+    delivered = {**(case.get("delivered") or {}), category: item["id"]}
     return {**_case_slot_freed(item, ctx), "delivered": delivered}
 
 
@@ -542,14 +794,13 @@ def _effect_accept_match(item, user, payload, ctx, now):
         "connectBy": now + timedelta(days=CONNECT_DAYS),
         "connectedAt": None,
     }
-    fulfilment = {**(case.get("fulfilment") or {}), category_key(item): item["id"]}
     # A case matched from the waitlist leaves it.
     remaining = [entry for entry in waitlist(item) if entry.get("caseId") != case["id"]]
     return (
         {"activeMatch": match, **_waitlist_updates(remaining)},
-        {"fulfilment": fulfilment},
+        _fulfilment_for(item, case),
         [item.get("donorId")],
-        {"caseId": case["id"]},
+        {"caseId": case["id"], **_acknowledged(item, case, now, payload)},
         None,
     )
 
@@ -561,39 +812,122 @@ def _effect_join_waitlist(item, user, payload, ctx, now):
         "socialWorkerId": user["uid"],
         "organisation": ctx["profile"]["organisation"],
         "requestedAt": now,
+        # Orders the queue (waitlist()); kept as it was when the case joined.
+        "priority": case.get("priority") if case.get("priority") in PRIORITY_RANK else "standard",
     }
-    return _waitlist_updates([*waitlist(item), entry]), None, [], {"caseId": case["id"]}, None
+    history = {"caseId": case["id"], **_acknowledged(item, case, now, payload)}
+    return _waitlist_updates([*waitlist(item), entry]), None, [], history, None
 
 
 def _effect_leave_waitlist(item, user, payload, ctx, now):
-    remaining = [entry for entry in waitlist(item) if entry.get("socialWorkerId") != user.get("uid")]
-    return _waitlist_updates(remaining), None, [], {}, None
+    leaving = _own_entries(item, user, payload)
+    remaining = [entry for entry in waitlist(item) if entry not in leaving]
+    return _waitlist_updates(remaining), None, [], {"caseIds": [e.get("caseId") for e in leaving]}, None
+
+
+def _effect_request_swap(item, user, payload, ctx, now):
+    case = ctx["case"]
+    request_entry = {
+        "caseId": case["id"],
+        "socialWorkerId": user["uid"],
+        "organisation": ctx["profile"]["organisation"],
+        "priority": case.get("priority") if case.get("priority") in PRIORITY_RANK else "standard",
+        "requestedAt": now,
+    }
+    holder = active_match(item).get("socialWorkerId")
+    return {"swapRequest": request_entry}, None, [holder] if holder else [], {"caseId": case["id"]}, None
+
+
+def _effect_accept_swap(item, user, payload, ctx, now):
+    """The item moves to the more urgent case. The case that gave it up goes
+    first on the waitlist, so it gets the item back if the swap falls through."""
+    request_entry = swap_request(item)
+    old = active_match(item)
+    new_case = ctx["swap_case"]
+    match = {
+        "caseId": new_case["id"],
+        "socialWorkerId": request_entry.get("socialWorkerId"),
+        "organisation": request_entry.get("organisation"),
+        "matchedAt": now,
+        "connectBy": now + timedelta(days=CONNECT_DAYS),
+        "connectedAt": None,
+    }
+    holder_entry = {
+        "caseId": old.get("caseId"),
+        "socialWorkerId": old.get("socialWorkerId"),
+        "organisation": old.get("organisation"),
+        "requestedAt": now,
+        "priority": (ctx.get("case") or {}).get("priority") or "standard",
+        "swappedOut": True,
+    }
+    queue = [e for e in waitlist(item) if e.get("caseId") not in (new_case["id"], old.get("caseId"))]
+    return (
+        {"activeMatch": match, "swapRequest": None, **_waitlist_updates([holder_entry, *queue])},
+        _case_slot_freed(item, ctx),
+        [uid for uid in (request_entry.get("socialWorkerId"), item.get("donorId")) if uid],
+        {"caseId": new_case["id"], "fromCaseId": old.get("caseId")},
+        None,
+        {new_case["id"]: _fulfilment_for(item, new_case)},
+    )
+
+
+def _effect_swap_closed(item, user, payload, ctx, now):
+    requester = swap_request(item).get("socialWorkerId")
+    return (
+        {"swapRequest": None},
+        None,
+        [requester] if requester else [],
+        {"caseId": swap_request(item).get("caseId")},
+        None,
+    )
 
 
 def _effect_connect(item, user, payload, ctx, now):
     return _match_with(item, connectedAt=now), None, _others(item, user), _case_id(item), None
 
 
-def _effect_back_to_pool(item, user, payload, ctx, now):
-    case_id = active_match(item).get("caseId")
-    declined = [*(item.get("declinedCaseIds") or []), case_id]
-    return (
-        {"activeMatch": None, "declinedCaseIds": declined},
-        _case_slot_freed(item, ctx),
-        _others(item, user),
-        {"caseId": case_id},
-        _address_cleared(item),
-    )
+def _actor_kind(user, item):
+    if is_owner(user, item):
+        return "donor"
+    return user.get("role") if user.get("role") in ("admin", "system") else "social_worker"
 
 
-def _effect_match_cancelled(item, user, payload, ctx, now):
-    return (
-        {"activeMatch": None},
-        _case_slot_freed(item, ctx),
-        _others(item, user),
-        _case_id(item),
-        _address_cleared(item),
-    )
+def _ended_updates(item, user, payload, action, now):
+    """Item fields that keep a record of a match that ended, so the social
+    worker still sees it (as cancelled) after it left their matches."""
+    match = active_match(item)
+    reason = payload.get("reason")
+    entry = {
+        "socialWorkerId": match.get("socialWorkerId"),
+        "caseId": match.get("caseId"),
+        "kind": action,
+        "by": _actor_kind(user, item),
+        "reason": reason[:REASON_MAX_LEN] if isinstance(reason, str) else None,
+        "at": now,
+    }
+    ended = [*(item.get("endedMatches") or []), entry][-ENDED_MATCHES_KEPT:]
+    return {
+        "endedMatches": ended,
+        "endedMatchUids": sorted({e.get("socialWorkerId") for e in ended if e.get("socialWorkerId")}),
+    }
+
+
+def _match_ended(action, declines):
+    """The effect of every way a match ends. ``declines``: the case may not be
+    matched to the item again (it was released or sent back by the donor)."""
+    def effect(item, user, payload, ctx, now):
+        case_id = active_match(item).get("caseId")
+        updates = {"activeMatch": None, "swapRequest": None, **_ended_updates(item, user, payload, action, now)}
+        if declines:
+            updates["declinedCaseIds"] = [*(item.get("declinedCaseIds") or []), case_id]
+        return (
+            updates,
+            _case_slot_freed(item, ctx),
+            _others(item, user),
+            {"caseId": case_id},
+            _address_cleared(item),
+        )
+    return effect
 
 
 def _effect_arrange_delivery(item, user, payload, ctx, now):
@@ -637,20 +971,26 @@ def _effect_complete_delivery(item, user, payload, ctx, now):
 
 
 EFFECTS = {
+    "approve": _effect_approve,
+    "review_condition": _effect_review_condition,
     "accept_match": _effect_accept_match,
     "join_waitlist": _effect_join_waitlist,
     "leave_waitlist": _effect_leave_waitlist,
+    "request_swap": _effect_request_swap,
+    "accept_swap": _effect_accept_swap,
+    "decline_swap": _effect_swap_closed,
+    "lapse_swap": _effect_swap_closed,
     "connect": _effect_connect,
-    "rematch": _effect_back_to_pool,
-    "release_match": _effect_back_to_pool,
-    "cancel_donation": _effect_match_cancelled,
-    "lapse_match": _effect_match_cancelled,
+    "rematch": _match_ended("rematch", declines=True),
+    "release_match": _match_ended("release_match", declines=True),
+    "cancel_donation": _match_ended("cancel_donation", declines=False),
+    "lapse_match": _match_ended("lapse_match", declines=False),
     "arrange_delivery": _effect_arrange_delivery,
     "propose_logistics": _effect_propose_logistics,
     "confirm_logistics": _effect_confirm_logistics,
     "rearrange_logistics": _effect_rearrange_logistics,
     "complete_delivery": _effect_complete_delivery,
-    "cancel_delivery": _effect_back_to_pool,
+    "cancel_delivery": _match_ended("cancel_delivery", declines=True),
 }
 
 
@@ -660,6 +1000,18 @@ def decide(item, action, user, payload, now, ctx=None):
     ``ctx`` holds the other documents a match action needs: ``case`` and, for a
     request, the social worker's ``profile``.
     """
+    if (
+        action == "accept_match"
+        and item
+        and user.get("role") == "social_worker"
+        and item.get("status") in ACTIVE_MATCH_STATUSES
+        and not is_party(user, item)
+    ):
+        # SC-11: the transaction let another request through first. Say so,
+        # with the status, rather than "not found" (the item is still offered
+        # to this worker as a waitlist suggestion).
+        raise LifecycleError(409, ALREADY_REQUESTED, current_status=item.get("status"))
+
     if not _may_act(user, item, action):
         raise LifecycleError(404, "Furniture not found")
 
@@ -698,16 +1050,66 @@ def decide(item, action, user, payload, now, ctx=None):
         updates["cancelledBy"] = user["uid"]
 
     case_updates, notify_uids, history_extra = None, [item.get("donorId")], {}
-    private_updates = None
+    private_updates = other_case_updates = None
     effect = EFFECTS.get(action)
     if effect:
-        item_updates, case_updates, notify_uids, history_extra, private_updates = effect(
-            item, user, payload, ctx, now
-        )
+        result = effect(item, user, payload, ctx, now)
+        item_updates, case_updates, notify_uids, history_extra, private_updates = result[:5]
+        if len(result) > 5:
+            other_case_updates = result[5]
         updates.update(item_updates)
     return Decision(
-        rule.to, updates, case_updates, notify_uids, reason, history_extra, private_updates
+        rule.to, updates, case_updates, notify_uids, reason, history_extra, private_updates,
+        other_case_updates,
     )
+
+
+def clarification_request(item, questions, rule_name, user, now):
+    """SC-19: an admin asks the donor a question an admin check raised
+    (``questions``: rules.admin_questions). A condition sign-off is the admin's
+    own call, never a question for the donor. Returns the clarification entry
+    to add to ``item.clarifications``."""
+    if item.get("status") not in ("available", "pending_review"):
+        raise LifecycleError(409, "This item is no longer available", current_status=item.get("status"))
+    if user.get("role") != "admin":
+        raise LifecycleError(403, "Only an admin asks the donor")
+    if not any(q["rule"] == rule_name and not q.get("signoff") for q in questions):
+        raise LifecycleError(400, "There is no open question for the donor on this")
+    if any(
+        entry.get("rule") == rule_name and not entry.get("answeredAt")
+        for entry in item.get("clarifications") or []
+    ):
+        raise LifecycleError(409, "The donor has already been asked this")
+    return {
+        "rule": rule_name,
+        **rules.clarification(item, rule_name),
+        "askedBy": user.get("uid"),
+        "askedAt": now.isoformat(),
+        "answeredAt": None,
+    }
+
+
+def _answered(item, changes, now):
+    """Clarifications the donor's edit answers (its detail field now has a
+    definite answer). Returns the new list, or None when nothing changed."""
+    entries = item.get("clarifications") or []
+    details = changes.get("details")
+    if not entries or not isinstance(details, dict):
+        return None
+    updated, changed = [], False
+    for entry in entries:
+        field = entry.get("field")
+        answer = details.get(field) if field else None
+        if (
+            not entry.get("answeredAt")
+            and field
+            and answer not in (None, "", "Not sure")
+            and answer != (item.get("details") or {}).get(field)
+        ):
+            entry = {**entry, "answeredAt": now.isoformat()}
+            changed = True
+        updated.append(entry)
+    return updated if changed else None
 
 
 def plan_edit(item, user, changes, now):
@@ -723,15 +1125,26 @@ def plan_edit(item, user, changes, now):
             current_status=current,
         )
     errors = validate_furniture(changes)
+    if "details" in changes:
+        errors += condition_issue_errors(item.get("category"), changes.get("details"))
     if errors:
         raise LifecycleError(400, "; ".join(errors))
 
     updates = {**changes, "updatedAt": now}
+    # A detail answer clears the donor's open questions about it. Details are
+    # not content: answering does not send the listing back for review.
+    answered = _answered(item, changes, now)
+    if answered is not None:
+        updates["clarifications"] = answered
     content_changed = any(
         key in CONTENT_FIELDS and item.get(key) != value
         for key, value in changes.items()
     )
-    if current == "available" and content_changed:
+    # A newly reported condition issue that needs review goes back to an admin.
+    new_issues = set(rules.condition_review_issues({**item, **changes})) - set(
+        rules.condition_review_issues(item)
+    ) - set((item.get("conditionReview") or {}).get("issues") or [])
+    if current == "available" and (content_changed or new_issues):
         updates.update(status="pending_review", statusChangedAt=now)
         return updates, history_entry(
             "available", "pending_review", "edit_resubmit", user, now
@@ -808,6 +1221,9 @@ def view(item, user, private=None, contact=None, now=None):
     ``contact`` is the matched social worker's profile, when the caller loaded it.
     """
     out = {key: _iso(item[key]) for key in PUBLIC_FIELDS if key in item}
+    # Reported condition issues no admin has signed off yet (admin dashboard).
+    signed = set((item.get("conditionReview") or {}).get("issues") or [])
+    out["conditionToReview"] = [i for i in rules.condition_review_issues(item) if i not in signed]
     out.update({
         "id": item["id"],
         "status": item.get("status"),
@@ -833,7 +1249,48 @@ def view(item, user, private=None, contact=None, now=None):
             ]
         if private is not None:
             out["private"] = private
+    request_entry = swap_request(item)
+    if request_entry:
+        uid = (user or {}).get("uid")
+        if active_match(item).get("socialWorkerId") == uid or (user or {}).get("role") == "admin":
+            out["swapRequest"] = {
+                "organisation": request_entry.get("organisation"),
+                "priority": request_entry.get("priority"),
+                "requestedAt": _iso(request_entry.get("requestedAt")),
+            }
+        if request_entry.get("socialWorkerId") == uid:
+            out["swapRequestedByMe"] = True
     return out
+
+
+def ended_matches_for(item, uid, now):
+    """The caller's matches on this item that ended in the last
+    ENDED_VISIBLE_DAYS, newest first."""
+    cutoff = now - timedelta(days=ENDED_VISIBLE_DAYS)
+    return [
+        {**entry, "at": _iso(entry.get("at"))}
+        for entry in reversed(item.get("endedMatches") or [])
+        if entry.get("socialWorkerId") == uid and entry.get("at") and entry["at"] >= cutoff
+    ]
+
+
+def lapse_swaps(db, now):
+    """Close swap requests the holder has not answered in SWAP_DAYS."""
+    lapsed = []
+    query = db.collection(COLLECTION).where("status", "==", "matched")
+    for snapshot in query.stream():
+        item = _snapshot_item(snapshot)
+        requested = swap_request(item).get("requestedAt")
+        if not requested or now - requested < timedelta(days=SWAP_DAYS):
+            continue
+        try:
+            _, changed = apply_action(db, snapshot.reference, "lapse_swap", SYSTEM_USER,
+                                      {"expected_status": "matched"})
+        except LifecycleError:
+            continue
+        if changed:
+            lapsed.append(snapshot.id)
+    return lapsed
 
 
 def _utcnow():
@@ -898,6 +1355,9 @@ def _apply_action(transaction, db, reference, action, user, payload):
     transaction.update(reference, decision.item_updates)
     if decision.case_updates and case_reference:
         transaction.update(case_reference, decision.case_updates)
+    for other_case_id, other_updates in (decision.other_case_updates or {}).items():
+        if other_updates:
+            transaction.update(db.collection(CASES).document(other_case_id), other_updates)
     if decision.private_updates:
         transaction.set(
             reference.collection("private").document("contact"),
@@ -925,7 +1385,7 @@ def _load_context(transaction, db, item, action, user, payload):
     if not item or action not in EFFECTS:
         return {}, None
 
-    if action in ("accept_match", "join_waitlist"):
+    if action in ("accept_match", "join_waitlist", "request_swap"):
         case_id = payload.get("caseId")
     elif action == "leave_waitlist":
         return {}, None
@@ -934,18 +1394,46 @@ def _load_context(transaction, db, item, action, user, payload):
     if not isinstance(case_id, str) or not case_id:
         return {}, None
 
+    def read_case(some_id):
+        if not isinstance(some_id, str) or not some_id:
+            return None
+        snapshot = db.collection(CASES).document(some_id).get(transaction=transaction)
+        return {**snapshot.to_dict(), "id": snapshot.id} if snapshot.exists else None
+
     ctx = {}
     case_reference = db.collection(CASES).document(case_id)
-    case_snapshot = case_reference.get(transaction=transaction)
-    if case_snapshot.exists:
-        ctx["case"] = {**case_snapshot.to_dict(), "id": case_snapshot.id}
+    ctx_case = read_case(case_id)
+    if ctx_case:
+        ctx["case"] = ctx_case
     else:
         case_reference = None
 
-    if action in ("accept_match", "join_waitlist") and user.get("uid"):
+    if action in ("accept_match", "join_waitlist", "request_swap") and user.get("uid"):
         profile = db.collection(PROFILES).document(user["uid"]).get(transaction=transaction)
         ctx["profile"] = profile.to_dict() or {}
+    if action == "request_swap":
+        ctx["holder_case"] = read_case(active_match(item).get("caseId"))
+        if ctx_case:
+            ctx["alternatives"] = suitable_alternatives(db, item, ctx_case)
+    if action == "accept_swap":
+        ctx["swap_case"] = read_case(swap_request(item).get("caseId"))
     return ctx, case_reference
+
+
+def suitable_alternatives(db, item, case, today=None):
+    """How many available items, other than ``item``, of the same category the
+    case could request right now (shown, not waiting for an admin)."""
+    today = today or _utcnow().astimezone(SINGAPORE).date()
+    count = 0
+    for snapshot in db.collection(COLLECTION).where("status", "==", "available").stream():
+        other = _snapshot_item(snapshot)
+        if other["id"] == item.get("id") or category_key(other) != category_key(item):
+            continue
+        if ineligible_reason(other, case, today):
+            continue
+        if rules.evaluate(other, case, today)["verdict"] == rules.ELIGIBLE:
+            count += 1
+    return count
 
 
 def apply_edit(db, reference, user, changes, private_changes):
