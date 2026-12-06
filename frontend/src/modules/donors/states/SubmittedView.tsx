@@ -1,13 +1,12 @@
-import { ReportedIssue } from "../../../common/conditionIssues";
 import { Link, useNavigate } from "react-router-dom";
 
 import Button from "../../../common/components/Button";
 import StatusBadge from "../../../common/components/StatusBadge";
 import { formatDate } from "../../../common/dates";
-import { itemFacts } from "../../../common/donationSpec";
-import { CONDITION_LABELS, type FurnitureView } from "../../../common/dto/FurnitureDTO";
+import type { FurnitureView } from "../../../common/dto/FurnitureDTO";
+import { AnnexDetailsTable } from "../../furniture/FurniturePreviewModal";
 import ClarificationsCard from "../ClarificationsCard";
-import { dimensionsLabel, primaryPhoto, type StageViewProps } from "../useDonorFurniture";
+import { primaryPhoto, type StageViewProps } from "../useDonorFurniture";
 
 // State 1: the donation is in (pending review or approved); no match yet.
 export default function SubmittedView({ item, onChange }: StageViewProps) {
@@ -65,17 +64,8 @@ export function DetailsCard({ item }: { item: FurnitureView }) {
           <Link to={`/donor/furniture/${item.id}/edit`}>Edit</Link>
         )}
       </header>
-      <DetailRow label="Condition" value={CONDITION_LABELS[item.condition] ?? item.condition} />
-      {itemFacts(item).map((fact) => (
-        <DetailRow key={fact.label} label={fact.label} value={fact.value} />
-      ))}
-      <ReportedIssue item={item} />
-      <DetailRow label="Dimensions" value={dimensionsLabel(item)} />
-      <DetailRow label="Pick up location" value={item.private?.pickupAddress} />
-      {item.private?.postalCode && (
-        <DetailRow label="Postal code" value={item.private.postalCode} />
-      )}
-      <DetailRow label="Expected delivery date" value={formatDate(item.expectedDeliveryDate)} />
+      {/* PRD EPIC 1 Annex B: every row, a dash where nothing was given. */}
+      <AnnexDetailsTable item={item} />
       {item.waitlist && item.waitlist.length > 0 && (
         <DetailRow
           label="Waiting"

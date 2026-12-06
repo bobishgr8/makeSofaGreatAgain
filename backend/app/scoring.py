@@ -20,29 +20,32 @@ COMFORT_FULL_CM = _S["comfort_full_cm"]
 FIT_SHARE = _S["fit_share"]
 PARTIAL_SHARE = _S["partial_share"]
 
-# The condition scale: the one source for the form (config.py serves it),
-# validation and scoring.  value: (label, definition shown on the form, share)
+# The condition scale (PRD EPIC 1, Annex A 5a): the one source for the form
+# (config.py serves it), validation and scoring.
+#   value: (label, definition shown on the form, share)
 _CONDITION_TEXT = {
-    "brand_new": ("Brand new", "Never used, still boxed or tagged (BNIB / BNWT)"),
     "like_new": ("Like new", "Used very little, no visible marks"),
-    "lightly_used": ("Lightly used", "Minimal wear"),
-    "well_used": ("Well used", "Clearly used, still works fully"),
-    "heavily_used": ("Heavily used", "Heavy wear or defects, still usable"),
+    "good": ("Good condition", "Light signs of use, everything works"),
+    "visible_wear": ("Used with visible wear", "Clearly used, marks or fading, works fully"),
+    "minor_defect": ("Minor defect but still usable", "A small fault or damage that does not stop it being used"),
+    "requires_repair": ("Requires repair", "Needs fixing before it can be used"),
 }
 CONDITIONS = {
     key: (label, definition, _S["condition_shares"][key])
     for key, (label, definition) in _CONDITION_TEXT.items()
 }
+# Today's values that imply "needs repair before use".
+REPAIR_CONDITIONS = {"requires_repair"}
 # Values on older listings, mapped when read (stored data is never rewritten):
 #   old value: (new value, implies "needs repair: yes")
 LEGACY_CONDITIONS = {
+    "brand_new": ("like_new", False),
     "excellent": ("like_new", False),
-    "good": ("lightly_used", False),
-    "visible_wear": ("well_used", False),
-    "usable": ("well_used", False),
-    "minor_defect": ("well_used", False),
-    "requires_repair": ("heavily_used", True),
-    "repair_needed": ("heavily_used", True),
+    "lightly_used": ("good", False),
+    "well_used": ("visible_wear", False),
+    "usable": ("visible_wear", False),
+    "heavily_used": ("minor_defect", False),
+    "repair_needed": ("requires_repair", True),
 }
 
 
@@ -50,7 +53,7 @@ def normalise_condition(value):
     """(today's value, implies repair) for a stored condition. No fallback:
     an unmapped value raises KeyError, so a new option cannot slip through."""
     if value in CONDITIONS:
-        return value, False
+        return value, value in REPAIR_CONDITIONS
     return LEGACY_CONDITIONS[value]
 
 
@@ -105,15 +108,56 @@ def category_key(item):
     return category_for(raw) or raw.lower()
 
 
+def item_categories(item):
+    """Every category the item is listed under, main one first. An item can be
+    tagged under more than one (PRD Annex A 2a: a sofa bed is a sofa and a bed)."""
+    keys = [category_for(c) or str(c).lower() for c in item.get("categories") or [] if c]
+    main = category_key(item)
+    if main and main not in keys:
+        keys.insert(0, main)
+    return list(dict.fromkeys(keys))
+
+
 def need_for(item, case):
-    """The case's need this item would fill, or None."""
-    category = category_key(item)
-    if not category:
-        return None
-    for need in case.get("needs") or []:
-        if category_key(need) == category:
-            return need
+    """The case's need this item would fill, or None. Tries each of the item's
+    categories in order."""
+    needs = [need for need in case.get("needs") or [] if isinstance(need, dict)]
+    for category in item_categories(item):
+        for need in needs:
+            if category_key(need) == category:
+                return need
     return None
+
+
+def case_category(item, case):
+    """The category the item is matched under for this case: the first of its
+    categories the case needs, else its main one."""
+    need = need_for(item, case)
+    return category_key(need) if need else category_key(item)
+
+
+def as_category(item, category):
+    """The item seen as one of its categories, with that category's item type,
+    so every rule and score reads it as, say, a bed rather than a sofa."""
+    if not category or category_key(item) == category:
+        return item
+    types = item.get("subcategories") if isinstance(item.get("subcategories"), dict) else {}
+    return {**item, "category": category, "subcategory": types.get(category)}
+
+
+def with_footprint(item):
+    """The item with a depth for the size checks. The form asks W x L x D x H
+    (Annex A 3); the rules measure a footprint as width x depth, so an item
+    given a length but no depth (a bed, a table) uses its length as the depth.
+    The stored measurements are not changed."""
+    dims = item.get("dimensionsCm") if isinstance(item.get("dimensionsCm"), dict) else None
+    if not dims or _size(dims, "depth") or not _size(dims, "length"):
+        return item
+    return {**item, "dimensionsCm": {**dims, "depth": dims["length"]}}
+
+
+def item_for_case(item, case):
+    return with_footprint(as_category(item, case_category(item, case)))
 
 
 def _size(dimensions, key):
@@ -379,6 +423,7 @@ def score_match(item, case, today):
     need = need_for(item, case)
     if need is None:
         return None
+    item = item_for_case(item, case)
     if item.get("status") != "available":
         return None
 

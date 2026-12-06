@@ -10,7 +10,7 @@ from datetime import date
 def valid_furniture(**overrides):
     item = {
         "title": "Three-seater sofa",
-        "condition": "lightly_used",
+        "condition": "good",
         "conditionNotes": "Light wear on the armrests.",
         "quantity": 2,
         "subcategory": "three-seater",
@@ -77,7 +77,7 @@ class FurnitureValidationTests(unittest.TestCase):
         self.assertTrue(any("Floor" in error for error in errors))
 
     def test_rejects_too_many_photos(self):
-        photos = [{"url": f"https://example.com/{i}.jpg"} for i in range(6)]
+        photos = [{"url": f"https://example.com/{i}.jpg"} for i in range(9)]
         errors = validate_furniture(valid_furniture(photos=photos))
         self.assertTrue(any("photos" in error for error in errors))
 
@@ -145,27 +145,71 @@ class DonorProfileExtraTests(unittest.TestCase):
 
 
 class DonationFormRuleTests(unittest.TestCase):
-    def test_the_carousell_scale_is_accepted_and_old_values_are_not_sent(self):
-        """Step E: new listings and edits use today's five levels. An older
-        listing keeps its stored value; the edit page never sends it back."""
-        for condition in ("brand_new", "like_new", "lightly_used", "well_used", "heavily_used"):
+    def test_the_annex_a_scale_is_accepted_and_old_values_are_not_sent(self):
+        """PRD EPIC 1 Annex A 5a: new listings and edits use today's five levels.
+        An older listing keeps its stored value; the edit page never sends it back."""
+        for condition in ("like_new", "good", "visible_wear", "minor_defect", "requires_repair"):
             self.assertEqual(validate_furniture(valid_furniture(condition=condition)), [])
-        for old in ("good", "visible_wear", "minor_defect", "requires_repair", "excellent", "usable"):
+        for old in ("brand_new", "lightly_used", "well_used", "heavily_used", "excellent", "usable"):
             self.assertTrue(validate_furniture(valid_furniture(condition=old)), old)
 
-    def test_a_new_listing_must_say_whether_it_needs_repair(self):
-        chair = valid_furniture(category="chair", details={})
-        self.assertIn("Tell us whether it needs any repair before use", validate_furniture(chair, creating=True))
-        chair["details"] = {"needsRepair": "No"}
-        self.assertEqual(validate_furniture(chair, creating=True), [])
+    def new_listing(self, **overrides):
+        item = valid_furniture(
+            category="chair", description="Solid teak dining chair.", usage={"years": 2, "months": 3},
+            details={"conditionIssues": ["none"]},
+            photos=[{"url": f"https://example.com/{i}.jpg", "slot": f"s{i}"} for i in range(5)],
+        )
+        item.update(overrides)
+        return item
+
+    def test_a_new_listing_answers_annex_a(self):
+        self.assertEqual(validate_furniture(self.new_listing(), creating=True), [])
+        errors = validate_furniture(self.new_listing(description="", usage=None, details={}), creating=True)
+        for expected in ("Item description is required", "Tell us how long the item has been used",
+                         "Tick any condition issues, or None of the above"):
+            self.assertIn(expected, errors)
+        # Annex A 6: at least 5 photos, at most 8.
+        self.assertIn("Add at least 5 photos", validate_furniture(self.new_listing(photos=[{}] * 4), creating=True))
+        self.assertTrue(validate_furniture(self.new_listing(photos=[{}] * 9), creating=True))
+        # The old separate repair question is no longer asked, but a bad answer is refused.
         self.assertTrue(validate_furniture(valid_furniture(details={"needsRepair": "maybe"})))
+        self.assertTrue(validate_furniture(self.new_listing(usage={"years": 1, "months": 12}), creating=True))
+
+    def test_brand_is_required_for_appliances_and_short(self):
+        fridge = self.new_listing(category="fridge", brand="")
+        self.assertIn("Brand is required for this item", validate_furniture(fridge, creating=True))
+        self.assertEqual(validate_furniture(self.new_listing(category="fridge", brand="Panasonic"), creating=True), [])
+        self.assertEqual(validate_furniture(self.new_listing(brand=""), creating=True), [])  # optional for a chair
+        self.assertTrue(validate_furniture(valid_furniture(brand="x" * 31)))
+        self.assertTrue(validate_furniture(valid_furniture(modelNumber="x" * 31)))
+
+    def test_condition_ticks(self):
+        def errors(issues, notes="Scratch on the left leg."):
+            return validate_furniture(
+                self.new_listing(details={"conditionIssues": issues}, conditionNotes=notes), creating=True)
+        self.assertEqual(errors(["scratches", "rust"]), [])
+        self.assertTrue(errors(["scratches"], notes=""))  # Annex A 5c: remarks when any tick
+        self.assertEqual(errors(["none"], notes=""), [])
+        self.assertTrue(errors(["none", "rust"]))  # None of the above stands alone
+        self.assertTrue(errors(["sticky"]))
+        self.assertTrue(errors(["pests"]))  # treatment not said
+        self.assertEqual(validate_furniture(
+            self.new_listing(details={"conditionIssues": ["pests"], "pestTreatment": "not_sure"},
+                             conditionNotes="Bedbugs in 2024, treated."), creating=True), [])
+
+    def test_categories(self):
+        self.assertEqual(validate_furniture(valid_furniture(category="sofa", categories=["sofa", "bed"])), [])
+        self.assertTrue(validate_furniture(valid_furniture(category="sofa", categories=["bed", "sofa"])))
+        self.assertTrue(validate_furniture(valid_furniture(categories=["other"])))
+        self.assertTrue(validate_furniture(valid_furniture(categories=[])))
+        self.assertEqual(validate_furniture(valid_furniture(categories=["standing_fan"])), [])
 
     def test_details_are_small_and_flat(self):
         self.assertEqual(validate_furniture(valid_furniture(details={"halal": "Halal", "seats": 3})), [])
         self.assertTrue(validate_furniture(valid_furniture(details=["halal"])))
         self.assertTrue(validate_furniture(valid_furniture(details={"x": {"y": 1}})))
         self.assertTrue(validate_furniture(valid_furniture(details={"x": "y" * 501})))
-        self.assertTrue(validate_furniture(valid_furniture(details={str(i): "a" for i in range(21)})))
+        self.assertTrue(validate_furniture(valid_furniture(details={str(i): "a" for i in range(31)})))
 
     def test_blank_optional_fields_are_not_errors(self):
         blank = valid_furniture(

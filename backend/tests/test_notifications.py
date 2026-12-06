@@ -71,7 +71,9 @@ class ComposeTests(unittest.TestCase):
             "reviewConfirmed": True,
         }
         for (status, action), rule in lifecycle.TRANSITIONS.items():
-            if action in ("join_waitlist", "leave_waitlist", "review_condition"):
+            if action in ("join_waitlist", "leave_waitlist", "review_condition", "submit", "relist"):
+                # submit and relist only notify the donor who acted (DraftTests,
+                # RelistTests check their guards).
                 # They notify nobody (an admin's condition sign-off changes no
                 # status); settle_waitlist's messages are checked below.
                 continue
@@ -83,7 +85,9 @@ class ComposeTests(unittest.TestCase):
                 "connectedAt": None if action in ("connect", "lapse_match") else now,
                 "logistics": None if action == "propose_logistics" else {"provider": "Ninja Van"},
             }
-            item = {"id": "item-1", "donorId": "donor-1", "status": status, "category": "sofa", "title": "Sofa"}
+            item = {"id": "item-1", "donorId": "donor-1", "status": status, "category": "sofa", "title": "Sofa",
+                    # Passed, so the system's expire action can run.
+                    "expectedDeliveryDate": "2026-11-01"}
             if status in lifecycle.ACTIVE_MATCH_STATUSES:
                 item["activeMatch"] = match
             for role in rule.roles:

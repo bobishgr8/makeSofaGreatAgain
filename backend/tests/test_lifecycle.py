@@ -109,9 +109,12 @@ class DecideTests(unittest.TestCase):
                         # need a proposal; the fixture has none of these.
                         # review_condition needs a reported condition issue
                         # (ConditionSignoffTests in test_rules.py).
+                        # submit needs a complete draft, expire a passed
+                        # deadline and relist a new date (DraftTests, ExpiryTests).
                         guarded = action in (
                             "rematch", "lapse_match", "arrange_delivery",
                             "confirm_logistics", "rearrange_logistics", "review_condition",
+                            "submit", "expire", "relist",
                         )
                         if action in (
                             "join_waitlist", "leave_waitlist",
@@ -133,7 +136,10 @@ class DecideTests(unittest.TestCase):
                                 and status in lifecycle.ACTIVE_MATCH_STATUSES
                                 and not lifecycle.is_party(user, listing)
                             )
-                            expected = 409 if already_held else 403 if may_act else 404
+                            # A draft missing answers, or a relist without a
+                            # valid new date, is a bad request rather than a refusal.
+                            bad_request = action in ("submit", "relist") and may_act and in_table
+                            expected = 409 if already_held else 400 if bad_request else 403 if may_act else 404
                             self.assertEqual(error.status_code, expected)
                         else:
                             self.assertTrue(may_act and in_table and not guarded)
@@ -538,7 +544,11 @@ class AllowedActionsTests(unittest.TestCase):
         self.assertEqual(lifecycle.allowed_actions(item(), OTHER_DONOR), [])
         self.assertEqual(lifecycle.allowed_actions(item(), SOCIAL_WORKER), [])
         self.assertEqual(lifecycle.allowed_actions(item(), None), [])
-        self.assertEqual(lifecycle.allowed_actions(item("withdrawn"), OWNER), [])
+        # A cancelled donation can be relisted (PRD EPIC 2), unless the team took it down.
+        self.assertEqual(lifecycle.allowed_actions(item("withdrawn"), OWNER), ["relist"])
+        self.assertEqual(
+            lifecycle.allowed_actions(item("withdrawn", cancelledBy=ADMIN["uid"]), OWNER), []
+        )
         # Another social worker can queue for a matched item, or ask for a swap.
         self.assertEqual(
             lifecycle.allowed_actions(item("matched"), OTHER_SOCIAL_WORKER),

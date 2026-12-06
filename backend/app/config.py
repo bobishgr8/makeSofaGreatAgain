@@ -101,18 +101,20 @@ def get_config():
     category_labels = CATEGORY_LABELS
 
     initial_draft = {
-        "title": "",
-        "category": "",
-        "subcategory": "",
+        "categories": [],
+        "subcategories": {},
+        "subcategoryOther": {},
+        "description": "",
         "brand": "",
         "modelNumber": "",
         "details": {},
         "condition": "",
-        # "Does it need any repair before use?": "yes" / "no", blank until answered.
-        "needsRepair": "",
         "conditionNotes": "",
+        "usageYears": "",
+        "usageMonths": "",
         "quantity": 1,
         "widthCm": "",
+        "lengthCm": "",
         "depthCm": "",
         "heightCm": "",
         "neighbourhood": "",
@@ -147,7 +149,7 @@ def get_config():
         "initialDraft": initial_draft,
         "formFields": get_form_fields(),
         "logisticsEstimates": LOGISTICS_ESTIMATES,
-        # The "Yes" follow-ups on the bed / sofa stains question (rules.py is the one source).
+        # The condition ticks asked of every item (rules.py is the one source).
         "conditionIssues": [
             {"value": key, "label": label, "short": short, "kind": kind}
             for key, (label, short, kind) in CONDITION_ISSUES.items()

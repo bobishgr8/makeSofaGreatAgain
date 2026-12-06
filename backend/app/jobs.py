@@ -20,6 +20,10 @@ def lapse_overdue_matches(db, now):
     return {"lapsed": lifecycle.lapse_overdue(db, now)}
 
 
+def expire_past_deadline(db, now):
+    return {"expired": lifecycle.expire_past_deadline(db, now)}
+
+
 def expire_waitlists(db, now):
     return lifecycle.expire_waitlists(db, now)
 
@@ -113,6 +117,7 @@ JOBS = [
     ("lapse_overdue_matches", lapse_overdue_matches),
     ("expire_waitlists", expire_waitlists),
     ("lapse_swap_requests", lapse_swap_requests),
+    ("expire_past_deadline", expire_past_deadline),
     ("weekly_summaries", weekly_summaries),
     ("send_notifications", send_notifications),
 ]

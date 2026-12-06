@@ -159,26 +159,26 @@ export default function ToDeliverView({ item, onChange }: StageViewProps) {
             <small>The date you agreed with the social worker</small>
           </FormField>
 
-          <fieldset className="logistics-options">
-            <legend>Choose a logistics service</legend>
-            {options.map((option) => (
-              <label key={option.value}>
-                <strong>{option.title}</strong>
-                <div>
-                  {option.price && <span>{option.price}</span>}
-                  <small>{option.note}</small>
-                </div>
-                <input
-                  type="radio"
-                  name="provider"
-                  value={option.value}
-                  checked={draft.provider === option.value}
-                  onChange={() => update("provider", option.value)}
-                  required
-                />
-              </label>
+          <FormField label="Choose a logistics service">
+            <select
+              name="provider"
+              value={draft.provider}
+              onChange={(event) => update("provider", event.target.value)}
+              required
+            >
+              <option value="">Choose one</option>
+              {options.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.price ? `${option.title} (${option.price})` : option.title}
+                </option>
+              ))}
+            </select>
+          </FormField>
+          {options
+            .filter((option) => option.value === draft.provider)
+            .map((option) => (
+              <small key={option.value} className="field-hint">{option.note}</small>
             ))}
-          </fieldset>
           <p className="donor-item-note">
             Prices are estimates and exclude manpower cost. You pay the logistics cost
             directly to the social worker, outside this app.

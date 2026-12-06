@@ -3,6 +3,7 @@ import type { SubmitEventHandler } from "react";
 import { signInWithEmailAndPassword, signInWithPopup, signInAnonymously, User} from "firebase/auth";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { auth, googleProvider } from "../../common/firebase";
+import { afterLogin } from "../../app/roleHome";
 
 import Button from "../../common/components/Button";
 import FormField from "../../common/components/FormField";
@@ -101,7 +102,8 @@ export default function LoginPage() {
       throw new Error("This account does not have a role assigned.");
     }
 
-    navigate(from ?? "/furniture", { replace: true });
+    // PRD EPIC 2: a donor lands on Your donations.
+    navigate(afterLogin(role, from), { replace: true });
   }
 
   const submit: SubmitEventHandler<HTMLFormElement> = async (event) => {

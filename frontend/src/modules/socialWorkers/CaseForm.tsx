@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ReactNode, SubmitEventHandler } from "react";
+import type { SubmitEventHandler } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../../common/api";
@@ -17,17 +17,19 @@ const SUBTYPES: Record<string, Array<[string, string]>> = {
     ["front_load", "Front-load washing machine"],
     ["top_load", "Top-load washing machine"],
     ["dryer", "Dryer"],
-    ["washer_dryer", "Washer-dryer"],
   ],
   storage: [
     ["either", "Any"],
     ["wardrobe", "Wardrobe"],
     ["cabinet", "Cabinet"],
+    ["cupboard", "Cupboard"],
+    ["sideboards", "Sideboard"],
     ["bookshelf", "Bookshelf"],
+    ["shelving_unit", "Shelving unit"],
     ["chest_of_drawers", "Chest of drawers"],
   ],
 };
-const APPLIANCES = ["fridge", "washing_machine"];
+const APPLIANCES = ["fridge", "washing_machine", "standing_fan"];
 const HOUSEHOLD_RULES: Array<[string, string]> = [
   ["", "Not needed"],
   ["preferred", "Preferred (rank higher, don't exclude)"],
@@ -43,17 +45,6 @@ function cmOrNull(value: FormDataEntryValue | null): number | null {
 function numberOrNull(value: FormDataEntryValue | null): number | null {
   const number = Number(value);
   return value !== null && String(value).trim() !== "" && number > 0 ? number : null;
-}
-
-// FormField is itself a <label>, so tick boxes (each in their own label) go in
-// a plain group instead.
-function CheckGroup({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="form-field" role="group" aria-label={label}>
-      <span>{label}</span>
-      {children}
-    </div>
-  );
 }
 
 function textOrNull(value: FormDataEntryValue | null): string | null {
@@ -81,8 +72,9 @@ export default function CaseForm() {
 
     const components: Record<string, number> = {};
     if (category === "bed") {
-      if (data.get("needFrame")) components.frame = 1;
-      if (data.get("needMattress")) components.mattress = 1;
+      const parts = String(data.get("bedParts") ?? "");
+      if (parts === "frame" || parts === "both") components.frame = 1;
+      if (parts === "mattress" || parts === "both") components.mattress = 1;
     }
     const chairs = numberOrNull(data.get("chairs"));
     if (category === "table" && chairs) components.chairs = chairs;
@@ -158,9 +150,9 @@ export default function CaseForm() {
                         .filter(([, size]) => Number(size) > 0),
                     ),
                     subtype: textOrNull(data.get("subtype")) ?? "either",
-                    halalRequired: Boolean(data.get("halalRequired")),
+                    halalRequired: data.get("halalRequired") === "yes",
                     ...(APPLIANCES.includes(category)
-                      ? { mustWork: Boolean(data.get("mustWork")) }
+                      ? { mustWork: data.get("mustWork") !== "no" }
                       : {}),
                     components,
                     partialAcceptable: textOrNull(data.get("partialAcceptable")),
@@ -286,35 +278,33 @@ export default function CaseForm() {
             ))}
 
           {category && (
-            <CheckGroup label="Halal">
-              <label>
-                <input type="checkbox" name="halalRequired" />
-                A halal item is required (only items the donor says are halal are shown)
-              </label>
-            </CheckGroup>
+            <FormField label="Halal item required?">
+              <select name="halalRequired" defaultValue="no">
+                <option value="no">No</option>
+                <option value="yes">Yes (only items the donor says are halal are shown)</option>
+              </select>
+            </FormField>
           )}
 
           {APPLIANCES.includes(category) && (
-            <CheckGroup label="Working condition">
-              <label>
-                <input type="checkbox" name="mustWork" defaultChecked />
-                Must be working normally
-              </label>
-            </CheckGroup>
+            <FormField label="Must it be working normally?">
+              <select name="mustWork" defaultValue="yes">
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </select>
+            </FormField>
           )}
 
           {category === "bed" && (
             <>
-              <CheckGroup label="Parts needed">
-                <label>
-                  <input type="checkbox" name="needFrame" />
-                  Bed frame
-                </label>
-                <label>
-                  <input type="checkbox" name="needMattress" />
-                  Mattress
-                </label>
-              </CheckGroup>
+              <FormField label="What is needed?">
+                <select name="bedParts" required defaultValue="">
+                  <option value="">Choose one</option>
+                  <option value="frame">Bed frame only</option>
+                  <option value="mattress">Mattress only</option>
+                  <option value="both">Bed frame and mattress</option>
+                </select>
+              </FormField>
 
               <FormField label="Bed base height (cm, optional, e.g. for wheelchair transfer)">
                 <input name="baseHeightCm" type="number" min="1" max="150" />
@@ -412,16 +402,15 @@ export default function CaseForm() {
             </>
           )}
 
-          <CheckGroup label="Entrance">
-            <label>
-              <input
-                type="checkbox"
-                checked={narrowEntrance}
-                onChange={(event) => setNarrowEntrance(event.target.checked)}
-              />
-              Narrow entrance or corridor
-            </label>
-          </CheckGroup>
+          <FormField label="Narrow entrance or corridor?">
+            <select
+              value={narrowEntrance ? "yes" : "no"}
+              onChange={(event) => setNarrowEntrance(event.target.value === "yes")}
+            >
+              <option value="no">No</option>
+              <option value="yes">Yes</option>
+            </select>
+          </FormField>
 
           {narrowEntrance && (
             <>

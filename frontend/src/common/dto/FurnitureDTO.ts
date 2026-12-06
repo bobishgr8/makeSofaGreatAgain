@@ -2,6 +2,7 @@ import { FurniturePhoto } from "./FurniturePhotoDTO";
 
 // Mirrors backend/app/lifecycle.py STATUSES (checked by backend/tests/test_type_sync.py).
 export const FURNITURE_STATUSES = [
+  "draft",
   "pending_review",
   "available",
   "rejected",
@@ -16,6 +17,7 @@ export const FURNITURE_STATUSES = [
 export type FurnitureStatus = (typeof FURNITURE_STATUSES)[number];
 
 export const FURNITURE_STATUS_LABELS: Record<FurnitureStatus, string> = {
+  draft: "Draft",
   pending_review: "Needs review",
   available: "Approved",
   rejected: "Rejected",
@@ -30,6 +32,7 @@ export const FURNITURE_STATUS_LABELS: Record<FurnitureStatus, string> = {
 // What the donor sees. Mirrors backend/app/lifecycle.py DONOR_STAGES.
 // Labels only: which stage an item is in, and what can be done, comes from the server.
 export const DONOR_STAGES = [
+  "drafts",
   "submitted",
   "matched",
   "to_deliver",
@@ -41,9 +44,10 @@ export const DONOR_STAGES = [
 export type DonorStage = (typeof DONOR_STAGES)[number];
 
 export const STAGE_LABELS: Record<DonorStage, string> = {
+  drafts: "Drafts",
   submitted: "Submitted",
   matched: "Matched",
-  to_deliver: "To deliver",
+  to_deliver: "To Deliver",
   in_delivery: "Delivery in progress",
   delivered: "Delivery complete",
   cancelled: "Cancelled",
@@ -51,19 +55,21 @@ export const STAGE_LABELS: Record<DonorStage, string> = {
 
 // Labels for every condition value: today's five (CONDITION_OPTIONS in
 // common/donationSpec.ts) and those on older listings, shown as stored.
+// Older values are shown as the level they map to (backend/app/scoring.py
+// LEGACY_CONDITIONS).
 export const CONDITION_LABELS: Record<string, string> = {
-  brand_new: "Brand new",
   like_new: "Like new",
-  lightly_used: "Lightly used",
-  well_used: "Well used",
-  heavily_used: "Heavily used",
   good: "Good condition",
   visible_wear: "Used with visible wear",
   minor_defect: "Minor defect but still usable",
   requires_repair: "Requires repair",
-  excellent: "Excellent condition",
-  usable: "Usable",
-  repair_needed: "Needs minor repair",
+  brand_new: "Like new",
+  excellent: "Like new",
+  lightly_used: "Good condition",
+  well_used: "Used with visible wear",
+  usable: "Used with visible wear",
+  heavily_used: "Minor defect but still usable",
+  repair_needed: "Requires repair",
 };
 
 // Everything allowedActions can contain. Mirrors backend/app/lifecycle.py
@@ -86,6 +92,8 @@ export const FURNITURE_ACTIONS = [
   "rearrange_logistics",
   "complete_delivery",
   "cancel_delivery",
+  "submit",
+  "relist",
   "join_waitlist",
   "leave_waitlist",
   "request_swap",
@@ -118,7 +126,14 @@ export type Furniture = {
 
   title: string;
   category: string;
+  // Every category the item is tagged under, main one first (Annex A 2a).
+  categories?: string[];
   subcategory?: string;
+  // The item type for each category, for an item under more than one.
+  subcategories?: Record<string, string>;
+  description?: string;
+  // How long it has been used (Annex A 4).
+  usage?: { years?: number; months?: number };
   brand?: string;
   modelNumber?: string;
   // Answers to the per-category questions (common/donationSpec.ts).
@@ -141,6 +156,7 @@ export type Furniture = {
 
   dimensionsCm?: {
     width?: number;
+    length?: number;
     height?: number;
     depth?: number;
   };
@@ -217,6 +233,8 @@ export type FurnitureView = Furniture & {
   expectedDeliveryDate?: string;
   cancelReason?: string | null;
   cancelKind?: CancelKind;
+  deliveryCostAcknowledged?: boolean;
+  relistedAt?: string;
   statusChangedAt?: string;
   matchSummary?: MatchSummary;
   private?: {
@@ -262,7 +280,7 @@ export type Clarification = {
 };
 
 // Why a cancelled donation was cancelled (backend/app/lifecycle.py cancel_kind()).
-export type CancelKind = "donor" | "rejected" | "removed" | "no_match" | "no_connect";
+export type CancelKind = "donor" | "rejected" | "removed" | "no_match" | "no_connect" | "deadline_passed";
 
 // The active match, as the donor, the matched social worker or an admin sees it.
 export type MatchSummary = {

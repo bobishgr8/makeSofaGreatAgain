@@ -2,16 +2,17 @@
 
 # The categories the donor and case forms pick from (served as categoryLabels by
 # GET /api/config), with the wording used in WhatsApp announcements.
-# PRD EPIC 1 lists these eight; per-category questions live in
+# PRD EPIC 1 lists these (Annex A 1); per-category questions live in
 # frontend/src/common/donationSpec.ts.
 CATEGORY_LABELS = {
     "washing_machine": "washing machine / dryer",
     "fridge": "fridge",
     "sofa": "sofa",
-    "table": "table / study desk",
+    "table": "table",
     "chair": "chair",
     "bed": "bed",
-    "storage": "wardrobe / cabinet / bookshelf",
+    "storage": "storage",
+    "standing_fan": "standing fan",
     "other": "furniture item",
 }
 
@@ -38,6 +39,10 @@ CATEGORY_SYNONYMS = {
     "shelf": "storage",
     "drawers": "storage",
     "chest of drawers": "storage",
+    "cupboard": "storage",
+    "sideboard": "storage",
+    "fan": "standing_fan",
+    "standing fan": "standing_fan",
 }
 
 

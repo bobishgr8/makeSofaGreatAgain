@@ -4,6 +4,7 @@ import { serverTimestamp } from "firebase/firestore";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import {auth, db, googleProvider,} from "../../common/firebase";
+import { afterLogin } from "../../app/roleHome";
 
 import Button from "../../common/components/Button";
 import FormField from "../../common/components/FormField";
@@ -105,8 +106,8 @@ export default function RegisterPage() {
     console.log("Approval:", tokenResult.claims.approval);
     console.log("==============================");
 
-    // 6. Done
-    navigate(from ?? "/furniture", { replace: true });
+    // 6. Done: a donor lands on Your donations (PRD EPIC 2).
+    navigate(afterLogin(tokenResult.claims.role as UserRole | undefined, from), { replace: true });
   } catch (err) {
     console.error("Registration error:", err);
     }
@@ -142,7 +143,7 @@ export default function RegisterPage() {
         await assignRole(user, role);
       }
 
-      navigate(from ?? "/furniture", { replace: true });
+      navigate(afterLogin((existingRole as UserRole | undefined) ?? role, from), { replace: true });
     } catch (err) {
       console.error("Google registration error:", err);
       setError("Could not continue with Google.");
@@ -163,7 +164,9 @@ export default function RegisterPage() {
       console.log("ANONYMOUS USER:", user);
       console.log("ROLE: guest");
 
-      navigate("/workspace");
+      // A guest has no role, so the social workers' workspace would only say
+      // Access denied: show what is available instead.
+      navigate("/furniture");
     } catch (err) {
       console.error("Anonymous login error:", err);
       setError("Could not continue as guest.");

@@ -818,29 +818,27 @@ export default function AdminDashboard() {
 
                   {item.allowedActions.includes("approve") &&
                     (item.photos?.length ?? 0) > 0 && (
-                      <fieldset className="form-field">
-                        <legend>
-                          Does the photo show a {item.category ?? "listed item"}?
-                        </legend>
-                        {[true, false].map((answer) => (
-                          <label key={String(answer)}>
-                            <input
-                              type="radio"
-                              name={`photo-${item.id}`}
-                              checked={photoMatches[item.id] === answer}
-                              onChange={() =>
-                                setPhotoMatches((current) => ({
-                                  ...current,
-                                  [item.id]: answer,
-                                }))
-                              }
-                            />{" "}
-                            {answer
-                              ? "Yes"
-                              : "No, it shows something else (social workers will be asked to check)"}
-                          </label>
-                        ))}
-                      </fieldset>
+                      <label className="form-field">
+                        <span>Does the photo show a {item.category ?? "listed item"}?</span>
+                        <select
+                          value={
+                            photoMatches[item.id] === undefined ? "" : photoMatches[item.id] ? "yes" : "no"
+                          }
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setPhotoMatches((current) => {
+                              const next = { ...current };
+                              if (value === "") delete next[item.id];
+                              else next[item.id] = value === "yes";
+                              return next;
+                            });
+                          }}
+                        >
+                          <option value="">Choose one</option>
+                          <option value="yes">Yes</option>
+                          <option value="no">No, it shows something else (social workers will be asked to check)</option>
+                        </select>
+                      </label>
                     )}
 
                   {conditionToReview(item).length > 0 &&

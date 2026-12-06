@@ -19,9 +19,10 @@ from datetime import date, datetime, timedelta, timezone
 from firebase_admin import firestore
 
 from . import rules
-from .scoring import PRIORITY_RANK, category_key, need_for
+from .headers import item_header
+from .scoring import PRIORITY_RANK, case_category, category_key, item_for_case, need_for
 from .validation import (
-    SINGAPORE, clean_text, condition_issue_errors, parse_delivery_date, validate_furniture,
+    MIN_PHOTOS, SINGAPORE, clean_text, condition_issue_errors, parse_delivery_date, validate_furniture,
 )
 
 COLLECTION = "furniture"
@@ -33,6 +34,8 @@ PROFILES = "socialWorkerProfiles"
 # Mirrored by FURNITURE_STATUSES in frontend/src/common/dto/FurnitureDTO.ts
 # (backend/tests/test_type_sync.py keeps the two in step).
 STATUSES = (
+    # Saved but not submitted (PRD EPIC 2 "Drafts"): never public, never matched.
+    "draft",
     "pending_review",
     "available",
     "rejected",
@@ -49,8 +52,9 @@ INITIAL_STATUS = "pending_review"
 # An item in one of these is held for a case and still on its way there.
 ACTIVE_MATCH_STATUSES = ("matched", "to_deliver", "in_delivery")
 
-# What the donor sees: the six stages on the status dashboard.
+# What the donor sees: the stages on the status dashboard (PRD EPIC 2).
 DONOR_STAGES = (
+    "drafts",
     "submitted",
     "matched",
     "to_deliver",
@@ -60,6 +64,7 @@ DONOR_STAGES = (
 )
 
 DONOR_STAGE = {
+    "draft": "drafts",
     "pending_review": "submitted",
     "available": "submitted",
     "matched": "matched",
@@ -106,7 +111,18 @@ TRANSITIONS = {
     ("in_delivery", "cancel_delivery"): Transition(
         "available", {"donor", "social_worker", "admin"}, True
     ),
+    # PRD EPIC 2: a draft is submitted once every required answer is in.
+    ("draft", "submit"): Transition("pending_review", {"donor"}, False),
+    # PRD EPIC 2: a cancelled donation can be listed again with a new deadline.
+    ("withdrawn", "relist"): Transition("pending_review", {"donor"}, False),
 }
+
+# PRD EPIC 2: an item still not delivered when its deliver-by date has passed is
+# cancelled, whatever stage it reached; any match is released and the social
+# worker told. The donor can relist it.
+EXPIRABLE_STATUSES = ("pending_review", "available", "matched", "to_deliver", "in_delivery")
+for _status in EXPIRABLE_STATUSES:
+    TRANSITIONS[(_status, "expire")] = Transition("withdrawn", {"system"}, False)
 
 # The waitlist (Figma flow): while an item is held for one case, other social
 # workers can queue for it. When it comes back to the pool the first eligible
@@ -156,15 +172,30 @@ Decision = namedtuple(
 )
 
 CANCELLED_STATUSES = {"rejected", "withdrawn"}
-EDITABLE_STATUSES = {"pending_review", "available"}
+EDITABLE_STATUSES = {"draft", "pending_review", "available"}
 
+# Everything a draft can hold (and so a new listing can be sent with).
+DRAFT_FIELDS = {
+    "category", "categories", "subcategory", "subcategories", "brand", "modelNumber", "details",
+    "description", "condition", "conditionNotes", "dimensionsCm", "dimensionsApproximate", "quantity",
+    "photos", "location", "collection", "safety", "expectedDeliveryDate", "usage",
+}
+# What a donor can still change once submitted (PRD EPIC 2, until matched).
+# The category cannot change: start a new donation instead.
+EDITABLE_FIELDS = DRAFT_FIELDS - {"category", "categories"}
 # Changing any of these on an approved item sends it back for review.
-CONTENT_FIELDS = {"title", "condition", "conditionNotes", "dimensionsCm", "dimensionsApproximate"}
+CONTENT_FIELDS = {
+    "title", "condition", "conditionNotes", "dimensionsCm", "dimensionsApproximate", "description",
+    "photos", "subcategory", "subcategories", "brand", "modelNumber", "usage",
+}
 
 REASON_MAX_LEN = 500
 # Items are no longer withdrawn near their delivery date, but some were before.
 NO_MATCH_REASON = "no_match"
 NO_CONNECT_REASON = "no_connect"
+DEADLINE_REASON = "deadline_passed"
+# Relisting needs a new deliver-by date at least this far away (PRD EPIC 1).
+RELIST_MIN_DAYS = 3
 CONNECT_DAYS = 5
 ADDRESS_MAX_LEN = 200
 # "own" is the donor arranging transport themselves. The rest are the providers
@@ -177,7 +208,10 @@ SYSTEM_USER = {"uid": "system", "role": "system"}
 PUBLIC_FIELDS = (
     "title",
     "category",
+    "categories",
     "subcategory",
+    "subcategories",
+    "usage",
     "brand",
     "modelNumber",
     "details",
@@ -205,6 +239,8 @@ PARTY_FIELDS = (
     "expectedDeliveryDate",
     "thankYouSentAt",
     "cancelReason",
+    "deliveryCostAcknowledged",
+    "relistedAt",
     "statusChangedAt",
     "updatedAt",
 )
@@ -356,6 +392,8 @@ def _offered(action, item, user):
         return has_proposal(item)
     if action == "review_condition":
         return bool(rules.condition_review_issues(item)) and not rules.condition_signed_off(item)
+    if action == "relist":
+        return cancel_kind(item) != "removed"
     return True
 
 
@@ -393,7 +431,7 @@ def ineligible_reason(item, case, today: date, ignore_status=False):
     need = need_for(item, case)
     if need is None:
         return "This case does not need this kind of furniture"
-    if category_key(item) in {**(case.get("fulfilment") or {}), **(case.get("delivered") or {})}:
+    if case_category(item, case) in {**(case.get("fulfilment") or {}), **(case.get("delivered") or {})}:
         return "This case already has a match for this need"
     # Item-level checks (size, condition, access...) are not filters here: they
     # give a verdict in rules.evaluate, so the item is still shown with a reason.
@@ -567,6 +605,50 @@ def _guard_rematch(item, user, payload, ctx, now):
         raise LifecycleError(403, "This action is not available")
 
 
+def deadline_passed(item, today):
+    """True when the item's deliver-by date is before today."""
+    value = item.get("expectedDeliveryDate")
+    try:
+        deadline = date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return False
+    return bool(deadline and deadline < today)
+
+
+def _guard_expire(item, user, payload, ctx, now):
+    if not deadline_passed(item, now.astimezone(SINGAPORE).date()):
+        raise LifecycleError(403, "This action is not available")
+
+
+def _guard_relist(item, user, payload, ctx, now):
+    if cancel_kind(item) == "removed":
+        raise LifecycleError(403, "This listing was taken down by our team. Please contact us")
+    try:
+        payload["_relistDate"] = parse_delivery_date(
+            payload.get("expectedDeliveryDate"), now.astimezone(SINGAPORE).date(), RELIST_MIN_DAYS
+        )
+    except ValueError as error:
+        raise LifecycleError(400, str(error)) from None
+
+
+def _guard_submit(item, user, payload, ctx, now):
+    """Full checks on a draft, as for a new listing (the address is checked by
+    the endpoint, which reads it from the private document)."""
+    errors = validate_furniture(item, creating=True)
+    missing = [key for key in ("category", "condition", "location", "collection", "expectedDeliveryDate")
+               if item.get(key) in (None, "", [], {})]
+    if missing:
+        errors.insert(0, f"Missing required fields: {', '.join(missing)}")
+    if item.get("deliveryCostAcknowledged") is not True:
+        errors.append("Please confirm you will cover the delivery cost")
+    try:
+        parse_delivery_date(item.get("expectedDeliveryDate"), now.astimezone(SINGAPORE).date(), RELIST_MIN_DAYS)
+    except ValueError as error:
+        errors.append(str(error))
+    if errors:
+        raise LifecycleError(400, "; ".join(dict.fromkeys(errors)))
+
+
 def _guard_lapse_match(item, user, payload, ctx, now):
     if not is_connect_overdue(item, now):
         raise LifecycleError(403, "This action is not available")
@@ -688,6 +770,9 @@ GUARDS = {
     "connect": _guard_connect,
     "rematch": _guard_rematch,
     "lapse_match": _guard_lapse_match,
+    "expire": _guard_expire,
+    "relist": _guard_relist,
+    "submit": _guard_submit,
     "arrange_delivery": _guard_arrange_delivery,
     "propose_logistics": _guard_propose_logistics,
     "confirm_logistics": _guard_needs_proposal,
@@ -714,9 +799,9 @@ def _fulfilment_for(item, case):
     ``partial`` and the need stays open for the rest; otherwise it fills
     ``fulfilment`` as before."""
     need = need_for(item, case) or {}
-    category = category_key(item)
+    category = case_category(item, case)
     if need.get("components") and rules.remaining_parts(need, case, item["id"]):
-        result = rules.covered_parts(item, need, case)
+        result = rules.covered_parts(item_for_case(item, case), need, case)
         if result and result[1]:
             partial = dict(case.get("partial") or {})
             partial[category] = {**(partial.get(category) or {}), item["id"]: result[0]}
@@ -755,7 +840,7 @@ def _case_slot_delivered(item, ctx):
     case = ctx.get("case")
     if not case:
         return None
-    category = category_key(item)
+    category = case_category(item, case)
     if item["id"] in ((case.get("partial") or {}).get(category) or {}):
         return {"fulfilment": _case_slot_freed(item, ctx)["fulfilment"]}
     delivered = {**(case.get("delivered") or {}), category: item["id"]}
@@ -970,8 +1055,39 @@ def _effect_complete_delivery(item, user, payload, ctx, now):
     )
 
 
+def _effect_expire(item, user, payload, ctx, now):
+    if active_match(item):
+        return _match_ended("expire", declines=False)(item, user, payload, ctx, now)
+    return {}, None, [item.get("donorId")], {}, None
+
+
+def _effect_relist(item, user, payload, ctx, now):
+    return (
+        {
+            "expectedDeliveryDate": payload["_relistDate"],
+            "cancelReason": None,
+            "cancelledBy": None,
+            "activeMatch": None,
+            "swapRequest": None,
+            "submittedAt": now,
+            "relistedAt": now,
+        },
+        None,
+        [],
+        {},
+        None,
+    )
+
+
+def _effect_submit(item, user, payload, ctx, now):
+    return {"submittedAt": now}, None, [item.get("donorId")], {}, None
+
+
 EFFECTS = {
     "approve": _effect_approve,
+    "expire": _effect_expire,
+    "relist": _effect_relist,
+    "submit": _effect_submit,
     "review_condition": _effect_review_condition,
     "accept_match": _effect_accept_match,
     "join_waitlist": _effect_join_waitlist,
@@ -1124,13 +1240,26 @@ def plan_edit(item, user, changes, now):
             "This donation can no longer be edited",
             current_status=current,
         )
+    draft = current == "draft"
+    # "title" from older clients is kept as sent; otherwise it is rebuilt.
+    allowed = (DRAFT_FIELDS | {"deliveryCostAcknowledged"} if draft else EDITABLE_FIELDS) | {"title"}
+    not_allowed = sorted(set(changes) - allowed)
+    if not_allowed:
+        raise LifecycleError(400, f"These cannot be changed now: {', '.join(not_allowed)}")
     errors = validate_furniture(changes)
-    if "details" in changes:
+    if "details" in changes and not draft:
         errors += condition_issue_errors(item.get("category"), changes.get("details"))
+    photos = changes.get("photos")
+    if not draft and isinstance(photos, list) and len(photos) < MIN_PHOTOS:
+        errors.append(f"Keep at least {MIN_PHOTOS} photos")
     if errors:
-        raise LifecycleError(400, "; ".join(errors))
+        raise LifecycleError(400, "; ".join(dict.fromkeys(errors)))
 
     updates = {**changes, "updatedAt": now}
+    if "title" not in changes:
+        updates["title"] = item_header({**item, **changes})
+    if draft:
+        return updates, None
     # A detail answer clears the donor's open questions about it. Details are
     # not content: answering does not send the listing back for review.
     answered = _answered(item, changes, now)
@@ -1190,7 +1319,9 @@ def cancel_kind(item):
         if cancelled_by and item.get("donorId") and cancelled_by != item.get("donorId"):
             return "removed"
         return "donor"
-    return NO_CONNECT_REASON if item.get("cancelReason") == NO_CONNECT_REASON else NO_MATCH_REASON
+    if item.get("cancelReason") in (NO_CONNECT_REASON, DEADLINE_REASON):
+        return item.get("cancelReason")
+    return NO_MATCH_REASON
 
 
 def match_summary(item, user, contact, now):
@@ -1564,3 +1695,24 @@ def lapse_overdue(db, now):
             lapsed.append(snapshot.id)
             settle_waitlist(db, snapshot.reference, _snapshot_item(snapshot.reference.get()), now)
     return lapsed
+
+
+def expire_past_deadline(db, now):
+    """Cancel items whose deliver-by date has passed (PRD EPIC 2). Returns their ids."""
+    today = now.astimezone(SINGAPORE).date()
+    expired = []
+    for status in EXPIRABLE_STATUSES:
+        for snapshot in db.collection(COLLECTION).where("status", "==", status).stream():
+            item = _snapshot_item(snapshot)
+            if not deadline_passed(item, today):
+                continue
+            try:
+                _, changed = apply_action(
+                    db, snapshot.reference, "expire", SYSTEM_USER,
+                    {"expected_status": status, "reason": DEADLINE_REASON},
+                )
+            except LifecycleError:
+                continue  # changed since the query ran
+            if changed:
+                expired.append(snapshot.id)
+    return expired

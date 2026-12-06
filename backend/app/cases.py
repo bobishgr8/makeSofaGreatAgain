@@ -24,7 +24,8 @@ CASE_STATUSES = ("open", "closed")
 # existed (rules.py then shows "Not checked"). Old cases are not backfilled.
 SUBTYPES = {
     "washing_machine": ("either", "washer", "front_load", "top_load", "dryer", "washer_dryer"),
-    "storage": ("either", "wardrobe", "cabinet", "bookshelf", "chest_of_drawers"),
+    "storage": ("either", "wardrobe", "cabinet", "cupboard", "sideboards", "bookshelf",
+                "shelving_unit", "chest_of_drawers"),
 }
 COMPONENTS = {"bed": ("frame", "mattress"), "table": ("chairs",)}
 APPLIANCES = ("fridge", "washing_machine")

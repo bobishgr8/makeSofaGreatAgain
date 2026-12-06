@@ -1,13 +1,19 @@
-// The follow-up questions when a donor answers "Yes" to the bed / sofa
-// stains, odours, mould and pests question, and the "Reported: ..." line shown
-// wherever the item is shown. The issue types and their classes come from the
-// server (backend/app/rules.py CONDITION_ISSUES via /api/config); the server
-// also re-checks every answer (backend/app/validation.py condition_issue_errors).
+// The condition ticks (PRD EPIC 1 Annex A 5b) and their pest-treatment
+// follow-up, and the "Reported: ..." line shown wherever the item is shown.
+// The issue types and their classes come from the server
+// (backend/app/rules.py CONDITION_ISSUES via /api/config); the server also
+// re-checks every answer (backend/app/validation.py condition_issue_errors).
+//
+// Today's form asks the ticks of every item, with "None of the above"; the
+// remarks are the item's conditionNotes. A clarification on an older bed or
+// sofa listing asks the old Yes/No question, then the ticks and a description.
 
 import { useFormConfig } from "../app/FormConfigContext";
 import FormField from "./components/FormField";
+import MultiSelectDropdown from "./components/MultiSelectDropdown";
+import SelectField from "./components/SelectField";
 import { todaySgt } from "./dates";
-import { CONDITION_RISK_QUESTION } from "./donationSpec";
+import { CONDITION_ISSUE_FALLBACK, CONDITION_RISK_QUESTION, NO_ISSUES, NO_ISSUES_LABEL } from "./donationSpec";
 
 
 const PESTS = "pests";
@@ -21,17 +27,23 @@ export type IssueAnswers = {
 
 export const NO_ISSUE_ANSWERS: IssueAnswers = { types: [], text: "", treatment: "", treatedOn: "" };
 
-// Does this category's stains question have the answer "Yes"?
+// Does this category's old stains question have the answer "Yes"?
 export function reportsIssue(category: string, details: Record<string, unknown>) {
   const question = CONDITION_RISK_QUESTION[category];
   return Boolean(question) && details[question] === "Yes";
 }
 
+// Has the donor ticked any issue (not "None of the above")?
+export function hasTickedIssue(types: readonly string[]) {
+  return types.some((type) => type !== NO_ISSUES);
+}
+
 // The first problem with the answers, or "" when they are complete.
-export function issueAnswersError(answers: IssueAnswers, textMax: number): string {
-  if (answers.types.length === 0) return "Choose what kind of issue it is.";
-  if (!answers.text.trim()) return "Describe the issue.";
-  if (answers.text.length > textMax) return `Describe the issue in up to ${textMax} characters.`;
+// `withText`: the clarification's own description box (the form uses the remarks).
+export function issueAnswersError(answers: IssueAnswers, textMax: number, withText = true): string {
+  if (answers.types.length === 0) return withText ? "Choose what kind of issue it is." : "Tick any condition issues, or None of the above.";
+  if (withText && !answers.text.trim()) return "Describe the issue.";
+  if (withText && answers.text.length > textMax) return `Describe the issue in up to ${textMax} characters.`;
   if (answers.types.includes(PESTS)) {
     if (!answers.treatment) return "Say whether the pests were treated.";
     if (answers.treatment === "treated" && (!answers.treatedOn || answers.treatedOn > todaySgt()))
@@ -41,11 +53,9 @@ export function issueAnswersError(answers: IssueAnswers, textMax: number): strin
 }
 
 // The answers as the details keys the server stores.
-export function issueDetails(answers: IssueAnswers): Record<string, string | string[]> {
-  const details: Record<string, string | string[]> = {
-    conditionIssues: answers.types,
-    conditionIssueText: answers.text.trim(),
-  };
+export function issueDetails(answers: IssueAnswers, withText = true): Record<string, string | string[]> {
+  const details: Record<string, string | string[]> = { conditionIssues: answers.types };
+  if (withText) details.conditionIssueText = answers.text.trim();
   if (answers.types.includes(PESTS)) {
     details.pestTreatment = answers.treatment;
     if (answers.treatment === "treated") details.pestTreatedOn = answers.treatedOn;
@@ -56,55 +66,47 @@ export function issueDetails(answers: IssueAnswers): Record<string, string | str
 export function ConditionIssueFields({
   value,
   onChange,
+  withText = true,
 }: {
   value: IssueAnswers;
   onChange: (value: IssueAnswers) => void;
+  // false on the donor form: "None of the above" is offered and the remarks
+  // box is the form's own (Annex A 5c).
+  withText?: boolean;
 }) {
   const { conditionIssues, conditionIssueTextMax, pestTreatment } = useFormConfig();
-
-  function toggle(type: string, on: boolean) {
-    const types = on ? [...value.types, type] : value.types.filter((t) => t !== type);
-    onChange({ ...value, types });
-  }
+  const issues = conditionIssues.length ? conditionIssues : CONDITION_ISSUE_FALLBACK;
+  const options = withText ? issues : [...issues, { value: NO_ISSUES, label: NO_ISSUES_LABEL }];
 
   return (
     <div className="wide">
-      <fieldset className="choice-field">
-        <legend>What kind of issue? Tick all that apply.</legend>
-        {conditionIssues.map((issue) => (
-          <label key={issue.value}>
-            <input
-              type="checkbox"
-              checked={value.types.includes(issue.value)}
-              onChange={(event) => toggle(issue.value, event.target.checked)}
-            />{" "}
-            {issue.label}
-          </label>
-        ))}
-      </fieldset>
-      <FormField label={`Describe it (up to ${conditionIssueTextMax} characters)`}>
-        <textarea
-          value={value.text}
-          maxLength={conditionIssueTextMax}
-          placeholder="For example: small stain on one cushion"
-          onChange={(event) => onChange({ ...value, text: event.target.value })}
-          required
-        />
-      </FormField>
+      <MultiSelectDropdown
+        label={withText ? "What kind of issue? Choose all that apply." : "Tick the following if there are any"}
+        value={value.types}
+        options={options}
+        exclusive={withText ? undefined : NO_ISSUES}
+        onChange={(types) => onChange({ ...value, types })}
+      />
+      {withText && (
+        <FormField label={`Describe it (up to ${conditionIssueTextMax} characters)`}>
+          <textarea
+            value={value.text}
+            maxLength={conditionIssueTextMax}
+            placeholder="For example: small stain on one cushion"
+            onChange={(event) => onChange({ ...value, text: event.target.value })}
+            required
+          />
+        </FormField>
+      )}
       {value.types.includes(PESTS) && (
-        <fieldset className="choice-field">
-          <legend>Have the pests been treated?</legend>
-          {pestTreatment.map((option) => (
-            <label key={option.value}>
-              <input
-                type="radio"
-                name="pestTreatment"
-                checked={value.treatment === option.value}
-                onChange={() => onChange({ ...value, treatment: option.value })}
-              />{" "}
-              {option.label}
-            </label>
-          ))}
+        <>
+          <SelectField
+            label="Have the pests been treated?"
+            value={value.treatment}
+            options={pestTreatment}
+            onChange={(treatment) => onChange({ ...value, treatment })}
+            required
+          />
           {value.treatment === "treated" && (
             <FormField label="Date treated">
               <input
@@ -116,7 +118,7 @@ export function ConditionIssueFields({
               />
             </FormField>
           )}
-        </fieldset>
+        </>
       )}
     </div>
   );
@@ -132,12 +134,14 @@ type ReportedItem = {
 export function ReportedIssue({ item }: { item: ReportedItem }) {
   const { conditionIssues, pestTreatment } = useFormConfig();
   const details = item.details ?? {};
-  const types = Array.isArray(details.conditionIssues) ? (details.conditionIssues as string[]) : [];
+  const types = Array.isArray(details.conditionIssues)
+    ? (details.conditionIssues as string[]).filter((type) => type !== NO_ISSUES)
+    : [];
   const text = typeof details.conditionIssueText === "string" ? details.conditionIssueText : "";
   if (types.length === 0 && !text) return null;
 
   const shortLabel = new Map(conditionIssues.map((issue) => [issue.value, issue.short]));
-  const labels = types.map((type) => shortLabel.get(type) ?? type).join(", ") || "an issue";
+  const labels = types.map((type) => shortLabel.get(type) ?? type.replace(/_/g, " ")).join(", ") || "an issue";
   let treatment = "";
   if (types.includes(PESTS)) {
     const option = pestTreatment.find((entry) => entry.value === details.pestTreatment);

@@ -1,78 +1,174 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+// The donor form (PRD EPIC 1, Annex A): eight steps with a progress bar, Save
+// draft, Submit, and a preview of the individual furniture page (Annex B) —
+// live beside the form on a wide screen, a separate view on a phone.
+//
+// Also the edit page: /donate?draft=<id> continues a draft, and
+// /donor/furniture/<id>/edit edits a submitted donation (the category stays).
+//
+// Mirrors backend/app/validation.py: the backend is the real gate, these checks
+// give the donor an immediate, specific message.
+
+import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import Button from "../../common/components/Button";
 import FormField from "../../common/components/FormField";
+import MultiSelectDropdown from "../../common/components/MultiSelectDropdown";
+import SelectField, { YES_NO_OPTIONS } from "../../common/components/SelectField";
 import { api } from "../../common/api";
 import { auth, storage } from "../../common/firebase";
 import { prepareForUpload } from "../../common/images";
-import { useFormConfig, type FormConfig } from "../../app/FormConfigContext";
+import { useFormConfig } from "../../app/FormConfigContext";
 import { addDays, todaySgt } from "../../common/dates";
 import {
   ConditionIssueFields,
+  hasTickedIssue,
   issueAnswersError,
   issueDetails,
-  NO_ISSUE_ANSWERS,
-  reportsIssue,
   type IssueAnswers,
 } from "../../common/conditionIssues";
 import {
   applicableDetails,
+  BRAND_MAX,
+  CONDITION_FOOTNOTE,
+  MAX_PHOTOS,
   MIN_COLLECTION_DAYS,
+  MIN_PHOTOS,
   missingDetail,
+  NOT_COLLECTED_ITEMS,
+  OTHER_TEXT_MAX,
+  OTHER_TYPE_MAX,
+  OTHERS,
+  photoSlotsFor,
   questionsFor,
   specFor,
+  type Details,
   type Question,
 } from "../../common/donationSpec";
-import { CONDITION_LABELS } from "../../common/dto/FurnitureDTO";
 import { defaultInitialDraft } from "../../common/config";
 import type { Draft } from "../../common/dto/DraftDTO";
 import type { FurnitureView } from "../../common/dto/FurnitureDTO";
+import FurniturePreview from "./FurniturePreviewModal";
 import "./FurnitureForm.css";
 
-type SelectedPhoto = { id: string; file: File; preview: string };
+// One photo in a slot: picked on this device (file) or already uploaded (url).
+type PhotoEntry = { id: string; slot: string; preview: string; file?: File; url?: string };
 
-// Mirrors backend/app/validation.py — the backend is the real gate, these
-// are here so the donor gets an immediate, specific message instead of a
-// round trip to find out "-9999" isn't a valid number of washing machines.
-const MIN_QUANTITY = 1;
-const MAX_QUANTITY = 20;
 const MIN_DIMENSION_CM = 1;
 const MAX_DIMENSION_CM = 500;
 const MIN_FLOOR = 0;
 const MAX_FLOOR = 150;
-const MIN_TITLE_LENGTH = 3;
-const MAX_TITLE_LENGTH = 120;
+const MAX_DESCRIPTION_LENGTH = 1000;
 const MIN_CONDITION_NOTES_LENGTH = 5;
 const MAX_CONDITION_NOTES_LENGTH = 800;
 const MAX_CONTACT_NAME_LENGTH = 80;
 const WHATSAPP_PATTERN = /^\+?[0-9()\-\s]{7,20}$/;
-const MAX_BRAND_LENGTH = 80;
 const POSTAL_CODE_PATTERN = /^\d{6}$/;
+const NOT_SURE = "Not sure";
+const OTHER_CATEGORY = "other";
+const MAX_CATEGORIES = 4;
+
+const STEPS = [
+  "Start here",
+  "About item",
+  "Dimensions",
+  "Usage period",
+  "Condition",
+  "Photos",
+  "Item-specific",
+  "Collection details",
+] as const;
+
+const YEAR_OPTIONS = Array.from({ length: 31 }, (_, years) => ({
+  value: String(years),
+  label: `${years} year${years === 1 ? "" : "s"}`,
+}));
+const MONTH_OPTIONS = Array.from({ length: 12 }, (_, months) => ({
+  value: String(months),
+  label: `${months} month${months === 1 ? "" : "s"}`,
+}));
+const MEASURED_OPTIONS = [
+  { value: "exact", label: "Measured with a tape" },
+  { value: "approximate", label: "Estimated / approximate" },
+];
+const FITS_IN_LIFT_OPTIONS = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+  { value: "not_sure", label: "Not sure" },
+];
+const DISASSEMBLY_OPTIONS = [
+  { value: "not_sure", label: "Not sure" },
+  { value: "already", label: "Already dismantled" },
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+];
+const DELIVERY_OPTIONS = [
+  { value: "network", label: "Yes, across our network" },
+  { value: "local", label: "Yes, near my area" },
+  { value: "maybe", label: "Possibly—contact me" },
+  { value: "no", label: "No, collection only" },
+];
+const AVAILABLE_FROM_OPTIONS = [
+  { value: "now", label: "Any time now" },
+  { value: "date", label: "From a later date" },
+  { value: "not_sure", label: "Not sure yet" },
+];
+const DEADLINE_OPTIONS = [
+  { value: "flexible", label: "Flexible" },
+  { value: "specific", label: "Specific date" },
+];
+const COLLECTION_TIMES = ["Weekday daytime", "Weekday evening", "Saturday", "Sunday", "Flexible"];
+const DIMENSION_HINTS: Record<string, string> = {
+  bed: "Width across the bed, length from head to foot, height to the top of the headboard.",
+  sofa: "Width from arm to arm, depth from front to back, height to the top of the backrest.",
+  table: "Width and length of the tabletop, height from the floor to the top.",
+  chair: "Width of the seat, depth from front to back, height to the top of the backrest.",
+};
 
 function isValidNumber(value: string) {
   return value.trim() !== "" && Number.isFinite(Number(value));
 }
 
+function textValue(value: string | string[] | undefined) {
+  return typeof value === "string" ? value : "";
+}
+
+function listValue(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value : value ? [value] : [];
+}
+
+// The answer the server's disassembly checks read (collection.disassembly),
+// from a category's own "Will it be disassembled" question (Annex A 7).
+function disassemblyFromDetails(answer: string | string[] | undefined): string | null {
+  if (typeof answer !== "string" || !answer) return null;
+  return answer.startsWith("Yes") || answer.includes("disassembly services") ? "yes" : "no";
+}
+
 export default function FurnitureForm() {
   const { config, categoryLabels, neighbourhoods, initialDraft, conditionIssueTextMax, conditionOptions } =
     useFormConfig();
-  // The follow-ups when the bed / sofa stains question is answered "Yes".
-  const [issueAnswers, setIssueAnswers] = useState<IssueAnswers>(NO_ISSUE_ANSWERS);
-  const [step, setStep] = useState(1);
+  const params = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const editId = params.id ?? searchParams.get("draft") ?? null;
+  const navigate = useNavigate();
+
+  const [step, setStep] = useState(0);
   const [draft, setDraft] = useState<Draft>(() => ({
     // Client defaults first, so fields an older server config lacks still exist.
     ...defaultInitialDraft(),
     ...initialDraft,
     contactName: auth.currentUser?.displayName ?? "",
   }));
-  const [photos, setPhotos] = useState<SelectedPhoto[]>([]);
-  // The donor picked "Others" as the item type and is typing their own.
-  const [otherType, setOtherType] = useState(false);
+  const [photos, setPhotos] = useState<PhotoEntry[]>([]);
+  // The saved item: a draft being continued, or a submitted donation being edited.
+  const [saved, setSaved] = useState<FurnitureView | null>(null);
+  const [loading, setLoading] = useState(Boolean(editId));
   const [error, setError] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const navigate = useNavigate();
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState<"" | "draft" | "submit">("");
+  const [showPreview, setShowPreview] = useState(false);
+  const isDraft = !saved || saved.status === "draft";
 
   // Fill in what the donor's profile already knows, without overwriting typing.
   useEffect(() => {
@@ -88,1064 +184,1162 @@ export default function FurnitureForm() {
       .catch(() => {});
   }, []);
 
+  // Continue a draft, or edit a submitted donation.
+  useEffect(() => {
+    if (!editId) return;
+    api<FurnitureView>(`/api/furniture/${editId}`)
+      .then((item) => {
+        setSaved(item);
+        setDraft((current) => ({ ...current, ...draftFromItem(item) }));
+        setPhotos(
+          (item.photos ?? []).map((photo, index) => ({
+            id: crypto.randomUUID(),
+            slot: photo.slot ?? (index === 0 ? "front" : "additional"),
+            preview: photo.url,
+            url: photo.url,
+          })),
+        );
+      })
+      .catch(() => setError("We could not load this donation."))
+      .finally(() => setLoading(false));
+  }, [editId]);
+
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
   }
 
-  function chooseCategory(category: string) {
-    setOtherType(false);
-    setIssueAnswers(NO_ISSUE_ANSWERS);
-    setDraft((current) => ({
-      ...current,
-      category,
-      // The item types and questions differ per category.
-      subcategory: category === current.category ? current.subcategory : "",
-      details: category === current.category ? current.details : {},
-      title:
-        current.title ||
-        `Pre-loved ${categoryLabels[category] ?? "furniture item"}`,
-    }));
+  function updateDetail(key: string, value: string | string[]) {
+    setDraft((current) => ({ ...current, details: { ...current.details, [key]: value } }));
   }
 
-  function updateDetail(key: string, value: string) {
-    setDraft((current) => ({
-      ...current,
-      details: { ...current.details, [key]: value },
-    }));
+  const categories = draft.categories.filter((category) => category !== OTHER_CATEGORY);
+  const mainCategory = categories[0] ?? "";
+  const choseOthers = draft.categories.includes(OTHER_CATEGORY);
+
+  // The item type for each category, with "Others" replaced by the donor's words.
+  const itemTypes = useMemo(() => {
+    const types: Record<string, string> = {};
+    for (const category of categories) {
+      const chosen = draft.subcategories[category] ?? "";
+      types[category] = chosen === OTHERS ? (draft.subcategoryOther[category] ?? "").trim() : chosen;
+      if (!specFor(category).itemTypes && category === "standing_fan") types[category] = "Standing fan";
+    }
+    return types;
+  }, [categories, draft.subcategories, draft.subcategoryOther]);
+
+  const details = draft.details as Details;
+  const questions = questionsFor(categories, details, draft.subcategories);
+  const slots = photoSlotsFor(categories, draft.subcategories);
+  const brandRequired = categories.some((category) => specFor(category).brandRequired);
+  const asksDisassembly = questions.some((question) => question.key === "disassembly");
+
+  const issueAnswers: IssueAnswers = {
+    types: listValue(details.conditionIssues),
+    text: "",
+    treatment: textValue(details.pestTreatment),
+    treatedOn: textValue(details.pestTreatedOn),
+  };
+
+  function setIssueAnswers(answers: IssueAnswers) {
+    setDraft((current) => {
+      const next = { ...current.details };
+      delete next.pestTreatment;
+      delete next.pestTreatedOn;
+      return { ...current, details: { ...next, ...issueDetails(answers, false) } };
+    });
   }
 
-  const spec = specFor(draft.category);
-  const questions = draft.category ? questionsFor(draft.category, draft.details) : [];
+  function chooseCategories(chosen: string[]) {
+    setDraft((current) => {
+      // Keep the donor's order: the first chosen is the main category.
+      const kept = current.categories.filter((category) => chosen.includes(category));
+      const added = chosen.filter((category) => !kept.includes(category));
+      return { ...current, categories: [...kept, ...added] };
+    });
+  }
 
-  function addPhotos(event: ChangeEvent<HTMLInputElement>) {
+  // ---------- Photos ----------
+
+  function addPhotos(slot: string, event: ChangeEvent<HTMLInputElement>) {
     setError("");
     const files = Array.from(event.target.files ?? []);
-    if (photos.length + files.length > 5)
-      return setError("You can add up to five photos.");
-    const invalid = files.find(
-      (file) => !file.type.startsWith("image/") || file.size > 10 * 1024 * 1024,
-    );
-    if (invalid)
-      return setError("Each photo must be an image smaller than 10 MB.");
-    setPhotos((current) => [
-      ...current,
-      ...files.map((file) => ({
+    event.target.value = "";
+    if (!files.length) return;
+    const invalid = files.find((file) => !file.type.startsWith("image/") || file.size > 10 * 1024 * 1024);
+    if (invalid) return setError("Each photo must be an image smaller than 10 MB.");
+    setPhotos((current) => {
+      // A named slot holds one photo (a new one replaces it); "Additional" holds several.
+      const replaced = slot === "additional" ? current : current.filter((photo) => photo.slot !== slot);
+      const added = (slot === "additional" ? files : files.slice(0, 1)).map((file) => ({
         id: crypto.randomUUID(),
+        slot,
         file,
         preview: URL.createObjectURL(file),
-      })),
-    ]);
-    event.target.value = "";
+      }));
+      if (replaced.length + added.length > MAX_PHOTOS) {
+        setError(`You can add up to ${MAX_PHOTOS} photos.`);
+        return current;
+      }
+      return [...replaced, ...added];
+    });
   }
 
   function removePhoto(id: string) {
     setPhotos((current) => {
       const removed = current.find((photo) => photo.id === id);
-      if (removed) URL.revokeObjectURL(removed.preview);
+      if (removed?.file) URL.revokeObjectURL(removed.preview);
       return current.filter((photo) => photo.id !== id);
     });
   }
 
-  function toggleAvailability(value: string) {
-    update(
-      "availability",
-      draft.availability.includes(value)
-        ? draft.availability.filter((item) => item !== value)
-        : [...draft.availability, value],
-    );
-  }
+  // Photos in slot order, the first slot's photo first (the one shown on cards).
+  const orderedPhotos = useMemo(() => {
+    const order = new Map(slots.map((slot, index) => [slot.key, index]));
+    return [...photos].sort((a, b) => (order.get(a.slot) ?? 99) - (order.get(b.slot) ?? 99));
+  }, [photos, slots]);
 
-  function validateStep() {
-    if (step === 1) {
-      const requiredFields: Array<keyof FormConfig> = [
-        "title",
-        "category",
-        "condition",
-        "conditionNotes",
-        "photos",
-      ];
-      const missing = requiredFields.some((field) => {
-        if (!config[field]) return false;
-        if (field === "photos") return photos.length === 0;
-        const value = draft[field];
-        return (
-          value === "" ||
-          value === false ||
-          value === null ||
-          value === undefined
-        );
-      });
-      if (missing)
-        return "Add the item details, an honest condition note and at least one photo.";
+  // ---------- Checks, one step at a time ----------
 
-      if (
-        config.title &&
-        (draft.title.trim().length < MIN_TITLE_LENGTH ||
-          draft.title.trim().length > MAX_TITLE_LENGTH)
-      )
-        return `Listing title must be between ${MIN_TITLE_LENGTH} and ${MAX_TITLE_LENGTH} characters.`;
-
-      if (
-        config.conditionNotes &&
-        (draft.conditionNotes.trim().length < MIN_CONDITION_NOTES_LENGTH ||
-          draft.conditionNotes.trim().length > MAX_CONDITION_NOTES_LENGTH)
-      )
-        return `Condition note must be between ${MIN_CONDITION_NOTES_LENGTH} and ${MAX_CONDITION_NOTES_LENGTH} characters.`;
-
-      if (spec.itemTypes && !draft.subcategory.trim())
-        return "Choose the item type.";
-
-      if (
-        draft.brand.trim().length > MAX_BRAND_LENGTH ||
-        draft.modelNumber.trim().length > MAX_BRAND_LENGTH
-      )
-        return `Brand and model number must be at most ${MAX_BRAND_LENGTH} characters.`;
-
-      if (!draft.needsRepair) return "Tell us whether it needs any repair before use.";
-
-      const unanswered = missingDetail(draft.category, draft.details);
-      if (unanswered) return `Please answer: ${unanswered}`;
-
-      if (reportsIssue(draft.category, draft.details)) {
-        const issueError = issueAnswersError(issueAnswers, conditionIssueTextMax);
+  function checkStep(index: number): string {
+    switch (STEPS[index]) {
+      case "Start here":
+        if (choseOthers) return "We are not collecting other items yet.";
+        if (!categories.length) return "Choose what you would like to donate.";
+        return "";
+      case "About item": {
+        for (const category of categories) {
+          const spec = specFor(category);
+          if (!spec.itemTypes) continue;
+          const label = categoryLabels[category] ?? category;
+          if (!draft.subcategories[category]) return `Choose the item type for the ${label}.`;
+          if (draft.subcategories[category] === OTHERS && !(draft.subcategoryOther[category] ?? "").trim())
+            return `Describe the ${label} item type.`;
+        }
+        if (!draft.description.trim()) return "Tell us a little about the item.";
+        if (draft.description.length > MAX_DESCRIPTION_LENGTH)
+          return `The description must be at most ${MAX_DESCRIPTION_LENGTH} characters.`;
+        if (brandRequired && !draft.brand.trim()) return "Brand is required for this item.";
+        if (draft.brand.trim().length > BRAND_MAX || draft.modelNumber.trim().length > BRAND_MAX)
+          return `Brand and model number must be at most ${BRAND_MAX} characters.`;
+        return "";
+      }
+      case "Dimensions": {
+        if (!config.widthCm) return "";
+        const given = [draft.widthCm, draft.lengthCm, draft.depthCm, draft.heightCm].filter((v) => v.trim());
+        if (!draft.widthCm.trim() || !draft.heightCm.trim() || !(draft.depthCm.trim() || draft.lengthCm.trim()))
+          return "Enter the width, height and the length or depth.";
+        if (given.some((value) => !isValidNumber(value) || Number(value) < MIN_DIMENSION_CM || Number(value) > MAX_DIMENSION_CM))
+          return `Each measurement must be between ${MIN_DIMENSION_CM} and ${MAX_DIMENSION_CM} cm.`;
+        if (!draft.dimensionsApproximate) return "Tell us whether the measurements are exact or approximate.";
+        return "";
+      }
+      case "Usage period":
+        if (draft.usageYears === "" || draft.usageMonths === "")
+          return "Tell us how long you have been using this item (years and months).";
+        return "";
+      case "Condition": {
+        if (!draft.condition) return "Choose the overall condition.";
+        const issueError = issueAnswersError(issueAnswers, conditionIssueTextMax, false);
         if (issueError) return issueError;
+        if (hasTickedIssue(issueAnswers.types) && draft.conditionNotes.trim().length < MIN_CONDITION_NOTES_LENGTH)
+          return "Please tell us more about the condition issues you ticked.";
+        if (draft.conditionNotes.length > MAX_CONDITION_NOTES_LENGTH)
+          return `The condition remarks must be at most ${MAX_CONDITION_NOTES_LENGTH} characters.`;
+        return "";
       }
-
-      if (
-        (config.petHousehold && !draft.petHousehold) ||
-        (config.smokingHousehold && !draft.smokingHousehold)
-      )
-        return "Tell us whether the item has been in a home with pets or smoking.";
-
-      const badNumber = questions.find(
-        (question) =>
-          question.kind === "number" &&
-          (draft.details[question.key] ?? "").trim() !== "" &&
-          draft.details[question.key] !== NOT_SURE &&
-          !(Number(draft.details[question.key]) > 0),
-      );
-      if (badNumber) return `${badNumber.label} must be a positive number.`;
-
-      if (
-        config.quantity &&
-        (!Number.isInteger(draft.quantity) ||
-          draft.quantity < MIN_QUANTITY ||
-          draft.quantity > MAX_QUANTITY)
-      )
-        return `Quantity must be a whole number between ${MIN_QUANTITY} and ${MAX_QUANTITY}.`;
-    }
-
-    if (step === 2) {
-      const requiredFields: Array<Exclude<keyof FormConfig, "photos">> = [
-        "widthCm",
-        "depthCm",
-        "heightCm",
-        "neighbourhood",
-        "floor",
-        "hasLift",
-        "delivery",
-        "availability",
-      ];
-      const missing = requiredFields.some((field) => {
-        if (!config[field]) return false;
-        const value = draft[field];
-        return (
-          value === "" ||
-          value === false ||
-          value === null ||
-          value === undefined ||
-          (Array.isArray(value) && value.length === 0)
-        );
-      });
-      if (missing || !draft.pickupAddress.trim() || !draft.expectedDeliveryDate)
-        return "Complete the dimensions, location, access and collection details.";
-      if (!POSTAL_CODE_PATTERN.test(draft.postalCode.replace(/\s/g, "")))
-        return "Enter the 6-digit postal code for collection.";
-      if (draft.expectedDeliveryDate < addDays(todaySgt(), MIN_COLLECTION_DAYS))
-        return `The collect-by date must be at least ${MIN_COLLECTION_DAYS} days from today.`;
-      if (
-        config.deadlineType &&
-        draft.deadlineType === "specific" &&
-        !draft.collectionDeadline
-      )
-        return "Choose the collection deadline.";
-      if (config.widthCm && !draft.dimensionsApproximate)
-        return "Tell us whether the measurements are exact or approximate.";
-      if (draft.availableFrom === "date") {
-        if (!draft.availableFromDate) return "Choose the date the item can be handed over from.";
-        if (draft.availableFromDate > draft.expectedDeliveryDate)
-          return "The item must be available before its collect-by date.";
+      case "Photos": {
+        if (!config.photos) return "";
+        const missing = slots.find((slot) => !slot.optional && !photos.some((photo) => photo.slot === slot.key));
+        if (missing) return `Add a photo: ${missing.label}.`;
+        if (photos.length < MIN_PHOTOS) return `Add at least ${MIN_PHOTOS} photos (you have ${photos.length}).`;
+        if (photos.length > MAX_PHOTOS) return `You can add up to ${MAX_PHOTOS} photos.`;
+        return "";
       }
+      case "Item-specific": {
+        const unanswered = missingDetail(categories, details, draft.subcategories);
+        if (unanswered) return `Please answer: ${unanswered}`;
+        const badNumber = questions.find((question) => {
+          const value = textValue(details[question.key]).trim();
+          if (question.kind !== "number" || !value || value === NOT_SURE) return false;
+          const number = Number(value);
+          return !Number.isFinite(number) || number < (question.min ?? 0) || (question.max !== undefined && number > question.max);
+        });
+        if (badNumber)
+          return `${badNumber.label} must be between ${badNumber.min ?? 0} and ${badNumber.max ?? "any"}.`;
+        if ((config.petHousehold && !draft.petHousehold) || (config.smokingHousehold && !draft.smokingHousehold))
+          return "Tell us whether the item has been in a home with pets or smoking.";
+        return "";
+      }
+      case "Collection details": {
+        if (config.neighbourhood && !draft.neighbourhood) return "Choose the area to collect from.";
+        if (!draft.pickupAddress.trim()) return "Enter the pick-up address.";
+        if (!POSTAL_CODE_PATTERN.test(draft.postalCode.replace(/\s/g, "")))
+          return "Enter the 6-digit postal code for collection.";
+        if (!draft.expectedDeliveryDate) return "Choose when the item needs to be collected.";
+        if (draft.expectedDeliveryDate < addDays(todaySgt(), MIN_COLLECTION_DAYS))
+          return `We will need at least ${MIN_COLLECTION_DAYS} days to make the delivery.`;
+        if (config.floor && !isValidNumber(draft.floor)) return "Enter the floor.";
+        if (config.floor && (Number(draft.floor) < MIN_FLOOR || Number(draft.floor) > MAX_FLOOR))
+          return `Floor must be between ${MIN_FLOOR} and ${MAX_FLOOR}.`;
+        if (config.hasLift && !draft.hasLift) return "Tell us whether there is a lift.";
+        if (config.delivery && !draft.delivery) return "Tell us whether you can help deliver.";
+        if (config.availability && draft.availability.length === 0) return "Choose your preferred collection times.";
+        if (draft.availableFrom === "date") {
+          if (!draft.availableFromDate) return "Choose the date the item can be handed over from.";
+          if (draft.availableFromDate > draft.expectedDeliveryDate)
+            return "The item must be available before its collect-by date.";
+        }
+        if (config.deadlineType && draft.deadlineType === "specific" && !draft.collectionDeadline)
+          return "Choose the collection deadline.";
+        if (config.contactName && !draft.contactName.trim()) return "Enter a contact name.";
+        if (config.contactName && draft.contactName.trim().length > MAX_CONTACT_NAME_LENGTH)
+          return `Contact name must be at most ${MAX_CONTACT_NAME_LENGTH} characters.`;
+        if (config.whatsapp && !WHATSAPP_PATTERN.test(draft.whatsapp.trim()))
+          return "Enter a valid WhatsApp number, e.g. +65 9123 4567.";
+        if ((config.safeToUse && !draft.safeToUse) || (config.offeredFree && !draft.offeredFree) ||
+            (config.contactConsent && !draft.contactConsent))
+          return "Please confirm the declarations.";
+        if (!draft.deliveryCostAcknowledged) return "Please confirm that you'll cover the delivery cost.";
+        return "";
+      }
+      default:
+        return "";
     }
-
-    if (step === 3) {
-      const requiredFields: Array<Exclude<keyof FormConfig, "photos">> = [
-        "contactName",
-        "whatsapp",
-        "safeToUse",
-        "offeredFree",
-        "contactConsent",
-      ];
-      const missing = requiredFields.some((field) => {
-        if (!config[field]) return false;
-        const value = draft[field];
-        return (
-          value === "" ||
-          value === false ||
-          value === null ||
-          value === undefined
-        );
-      });
-      if (missing)
-        return "Confirm your contact details and all three declarations.";
-
-      if (!draft.deliveryCostAcknowledged)
-        return "Please confirm that you'll cover the delivery cost.";
-
-      if (config.contactName && draft.contactName.trim().length > MAX_CONTACT_NAME_LENGTH)
-        return `Contact name must be at most ${MAX_CONTACT_NAME_LENGTH} characters.`;
-
-      if (config.whatsapp && !WHATSAPP_PATTERN.test(draft.whatsapp.trim()))
-        return "Enter a valid WhatsApp number, e.g. +65 9123 4567.";
-    }
-
-    return "";
   }
 
-  function next() {
-    const message = validateStep();
-    if (message) return setError(message);
+  const stepErrors = STEPS.map((_, index) => checkStep(index));
+  const firstIncomplete = stepErrors.findIndex(Boolean);
+  const complete = firstIncomplete === -1;
+
+  function goTo(index: number) {
     setError("");
-    setStep((current) => Math.min(3, current + 1));
+    setNotice("");
+    setShowPreview(false);
+    setStep(index);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const message = validateStep();
-    if (message) return setError(message);
-    const user = auth.currentUser;
-    if (!user)
-      return setError("Please log in before submitting your donation.");
+  function next() {
+    if (stepErrors[step]) return setError(stepErrors[step]);
+    goTo(Math.min(STEPS.length - 1, step + 1));
+  }
 
-    setSubmitting(true);
+  // ---------- Saving ----------
+
+  async function uploadPhotos(): Promise<PhotoEntry[]> {
+    const user = auth.currentUser;
+    if (!user) throw new Error("Please log in before saving your donation.");
+    const uploaded = await Promise.all(
+      orderedPhotos.map(async (photo) => {
+        if (photo.url) return photo;
+        // Re-encoded without metadata: see common/images.ts.
+        const cleaned = await prepareForUpload(photo.file as File);
+        const storageRef = ref(storage, `furniture/${user.uid}/${crypto.randomUUID()}.jpg`);
+        await uploadBytes(storageRef, cleaned, { contentType: "image/jpeg" });
+        return { ...photo, url: await getDownloadURL(storageRef) };
+      }),
+    );
+    setPhotos(uploaded);
+    return uploaded;
+  }
+
+  function payload(uploaded: PhotoEntry[]) {
+    const numberOr = (value: string) => (isValidNumber(value) ? Number(value) : undefined);
+    const itemDetails: Details = {
+      ...applicableDetails(categories, details, draft.subcategories),
+      ...(details.conditionIssues ? issueDetails(issueAnswers, false) : {}),
+    };
+    const chairs = Number(textValue(details.numberOfChairs));
+    const disassembly = disassemblyFromDetails(details.disassembly);
+    const body: Record<string, unknown> = {
+      category: mainCategory,
+      categories,
+      subcategory: itemTypes[mainCategory] || null,
+      subcategories: itemTypes,
+      description: draft.description.trim(),
+      brand: draft.brand.trim() || null,
+      modelNumber: draft.modelNumber.trim() || null,
+      details: itemDetails,
+      condition: draft.condition || undefined,
+      conditionNotes: draft.conditionNotes.trim(),
+      usage:
+        draft.usageYears !== "" || draft.usageMonths !== ""
+          ? { years: Number(draft.usageYears || 0), months: Number(draft.usageMonths || 0) }
+          : undefined,
+      quantity: mainCategory === "chair" && chairs >= 1 && chairs <= 20 ? chairs : 1,
+      dimensionsCm: {
+        width: numberOr(draft.widthCm),
+        length: numberOr(draft.lengthCm),
+        depth: numberOr(draft.depthCm),
+        height: numberOr(draft.heightCm),
+      },
+      dimensionsApproximate: draft.dimensionsApproximate ? draft.dimensionsApproximate === "approximate" : null,
+      photos: uploaded.map((photo, index) => ({ url: photo.url, isPrimary: index === 0, slot: photo.slot })),
+      location: { city: "ReFurbish", district: draft.neighbourhood },
+      collection: {
+        floor: numberOr(draft.floor),
+        hasLift: draft.hasLift ? draft.hasLift === "yes" : undefined,
+        fitsInLift: draft.fitsInLift || "not_sure",
+        disassembly: disassembly ?? (draft.disassembly || "not_sure"),
+        donorCanDeliver: draft.delivery ? draft.delivery !== "no" : undefined,
+        deliveryArea: draft.delivery || undefined,
+        deadlineType: draft.deadlineType,
+        availableUntil: draft.deadlineType === "specific" ? draft.collectionDeadline : null,
+        availability: draft.availability,
+        availableFrom: draft.availableFrom === "date" ? draft.availableFromDate : draft.availableFrom,
+      },
+      safety: {
+        donorConfirmedSafe: draft.safeToUse,
+        offeredFree: draft.offeredFree,
+        petHousehold: draft.petHousehold || null,
+        smokingHousehold: draft.smokingHousehold || null,
+      },
+      expectedDeliveryDate: draft.expectedDeliveryDate || undefined,
+      deliveryCostAcknowledged: draft.deliveryCostAcknowledged,
+    };
+    if (draft.pickupAddress.trim()) body.pickupAddress = draft.pickupAddress.trim();
+    if (draft.postalCode.trim()) body.postalCode = draft.postalCode.replace(/\s/g, "");
+    return JSON.parse(JSON.stringify(body)) as Record<string, unknown>;
+  }
+
+  async function saveProfile() {
+    await api("/api/donors/me", {
+      method: "PATCH",
+      body: JSON.stringify({
+        displayName: draft.contactName,
+        phone: draft.whatsapp,
+        preferredContactMethod: "whatsapp",
+        consent: { contactAllowed: draft.contactConsent },
+      }),
+    });
+  }
+
+  // A submitted donation sends only what may still change (lifecycle.EDITABLE_FIELDS).
+  function editPayload(body: Record<string, unknown>) {
+    const { category: _c, categories: _cs, deliveryCostAcknowledged: _d, ...rest } = body;
+    if (saved && rest.expectedDeliveryDate === saved.expectedDeliveryDate) delete rest.expectedDeliveryDate;
+    return rest;
+  }
+
+  async function saveDraft() {
+    if (!mainCategory) return setError("Choose what you would like to donate before saving a draft.");
+    setBusy("draft");
+    setError("");
+    setNotice("");
+    try {
+      const body = payload(await uploadPhotos());
+      let item: FurnitureView;
+      if (saved) {
+        item = await api<FurnitureView>(`/api/furniture/${saved.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      } else {
+        item = await api<FurnitureView>("/api/furniture", {
+          method: "POST",
+          body: JSON.stringify({ ...body, draft: true }),
+        });
+        window.history.replaceState(null, "", `/donate?draft=${item.id}`);
+      }
+      setSaved(item);
+      setNotice("Draft saved. You can come back to it from Your donations.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "We could not save the draft.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function submit() {
+    if (!complete) {
+      setStep(firstIncomplete);
+      return setError(stepErrors[firstIncomplete]);
+    }
+    setBusy("submit");
     setError("");
     try {
-      const uploadedPhotos = await Promise.all(
-        photos.map(async (photo, index) => {
-          // Re-encoded without metadata: see common/images.ts.
-          const cleaned = await prepareForUpload(photo.file);
-          const storageRef = ref(
-            storage,
-            `furniture/${user.uid}/${crypto.randomUUID()}.jpg`,
-          );
-          await uploadBytes(storageRef, cleaned, { contentType: "image/jpeg" });
-          return {
-            url: await getDownloadURL(storageRef),
-            isPrimary: index === 0,
-          };
-        }),
-      );
-
-      await api("/api/donors/me", {
-        method: "PATCH",
-        body: JSON.stringify({
-          displayName: draft.contactName,
-          phone: draft.whatsapp,
-          preferredContactMethod: "whatsapp",
-          consent: { contactAllowed: draft.contactConsent },
-        }),
-      });
-
-      const created = await api<FurnitureView>("/api/furniture", {
-        method: "POST",
-        body: JSON.stringify({
-          pickupAddress: draft.pickupAddress.trim(),
-          postalCode: draft.postalCode.replace(/\s/g, ""),
-          deliveryCostAcknowledged: draft.deliveryCostAcknowledged,
-          expectedDeliveryDate: draft.expectedDeliveryDate,
-          title: draft.title,
-          category: draft.category,
-          subcategory: draft.subcategory.trim() || null,
-          brand: draft.brand.trim() || null,
-          modelNumber: draft.modelNumber.trim() || null,
-          details: {
-            ...applicableDetails(draft.category, draft.details),
-            ...(reportsIssue(draft.category, draft.details) ? issueDetails(issueAnswers) : {}),
-            needsRepair: draft.needsRepair === "yes" ? "Yes" : "No",
-          },
-          condition: draft.condition,
-          conditionNotes: draft.conditionNotes,
-          quantity: draft.quantity,
-          dimensionsCm: {
-            width: Number(draft.widthCm),
-            depth: Number(draft.depthCm),
-            height: Number(draft.heightCm),
-          },
-          dimensionsApproximate: draft.dimensionsApproximate
-            ? draft.dimensionsApproximate === "approximate"
-            : null,
-          photos: uploadedPhotos,
-          location: { city: "ReFurbish", district: draft.neighbourhood },
-          collection: {
-            floor: Number(draft.floor),
-            hasLift: draft.hasLift === "yes",
-            fitsInLift: draft.fitsInLift || "not_sure",
-            disassembly: draft.disassembly || "not_sure",
-            donorCanDeliver: draft.delivery !== "no",
-            deliveryArea: draft.delivery,
-            deadlineType: draft.deadlineType,
-            availableUntil:
-              draft.deadlineType === "specific"
-                ? draft.collectionDeadline
-                : null,
-            availability: draft.availability,
-            availableFrom:
-              draft.availableFrom === "date" ? draft.availableFromDate : draft.availableFrom,
-          },
-          safety: {
-            donorConfirmedSafe: draft.safeToUse,
-            offeredFree: draft.offeredFree,
-            petHousehold: draft.petHousehold || null,
-            smokingHousehold: draft.smokingHousehold || null,
-          },
-        }),
-      });
-      navigate(`/donor/furniture/${created.id}`);
+      const body = payload(await uploadPhotos());
+      await saveProfile();
+      let item: FurnitureView;
+      if (!saved) {
+        item = await api<FurnitureView>("/api/furniture", { method: "POST", body: JSON.stringify(body) });
+      } else if (saved.status === "draft") {
+        await api(`/api/furniture/${saved.id}`, { method: "PATCH", body: JSON.stringify(body) });
+        item = await api<FurnitureView>(`/api/furniture/${saved.id}/actions/submit`, {
+          method: "POST",
+          body: JSON.stringify({ expected_status: "draft" }),
+        });
+      } else {
+        item = await api<FurnitureView>(`/api/furniture/${saved.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(editPayload(body)),
+        });
+      }
+      navigate(`/donor/furniture/${item.id}`);
     } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "We could not submit the donation.",
-      );
+      setError(caught instanceof Error ? caught.message : "We could not submit the donation.");
     } finally {
-      setSubmitting(false);
+      setBusy("");
     }
+  }
+
+  // ---------- The preview (Annex B) ----------
+
+  const previewItem = {
+    title: "",
+    category: mainCategory,
+    categories,
+    subcategory: itemTypes[mainCategory] ?? "",
+    brand: draft.brand,
+    modelNumber: draft.modelNumber,
+    description: draft.description,
+    details,
+    condition: draft.condition,
+    conditionNotes: draft.conditionNotes,
+    usage:
+      draft.usageYears !== "" || draft.usageMonths !== ""
+        ? { years: Number(draft.usageYears || 0), months: Number(draft.usageMonths || 0) }
+        : null,
+    dimensionsCm: {
+      width: Number(draft.widthCm) || undefined,
+      length: Number(draft.lengthCm) || undefined,
+      depth: Number(draft.depthCm) || undefined,
+      height: Number(draft.heightCm) || undefined,
+    },
+    location: { district: draft.neighbourhood },
+    safety: { petHousehold: draft.petHousehold, smokingHousehold: draft.smokingHousehold },
+    expectedDeliveryDate: draft.expectedDeliveryDate,
+    private: { pickupAddress: draft.pickupAddress, postalCode: draft.postalCode },
+  };
+  const preview = (
+    <FurniturePreview item={previewItem} photoUrl={orderedPhotos[0]?.preview} photoCount={photos.length} />
+  );
+
+  if (loading) return <main className="donation-page"><p>Loading your donation…</p></main>;
+
+  if (saved && !["draft", "pending_review", "available"].includes(saved.status)) {
+    return (
+      <main className="donation-page">
+        <h1>This donation can no longer be edited.</h1>
+        <p>Once a donation is matched, changes go through the social worker.</p>
+      </main>
+    );
+  }
+
+  // The donor's phone view of the preview, with a way back to the form.
+  if (showPreview) {
+    return (
+      <main className="donation-page preview-only">
+        <button type="button" className="back-button" onClick={() => setShowPreview(false)}>
+          ← Back to editing
+        </button>
+        {preview}
+      </main>
+    );
   }
 
   return (
     <main className="donation-page">
       <header className="donation-heading">
         <div>
-          <p className="donation-kicker">Give an item</p>
+          <p className="donation-kicker">{saved && !isDraft ? "Edit your donation" : "Give an item"}</p>
           <h1>Let it be useful somewhere else.</h1>
-          <p>
-            Just the practical things a new household needs to know. No sales
-            pitch required.
-          </p>
-        </div>
-        <div className="step-progress" aria-label={`Step ${step} of 3`}>
-          <span>Step {step} of 3</span>
-          <div>
-            {[1, 2, 3].map((value) => (
-              <i className={value <= step ? "active" : ""} key={value} />
-            ))}
-          </div>
+          <p>Just the practical things a new household needs to know. No sales pitch required.</p>
         </div>
       </header>
 
-      <form className="donation-form" onSubmit={submit}>
-        {step === 1 && (
-          <section>
-            <p className="form-kicker">The item</p>
-            <h2>What are you passing on?</h2>
-            <div className="form-grid">
-              {config.category && (
-                <FormField label="Category">
-                  <select
-                    value={draft.category}
-                    onChange={(event) => chooseCategory(event.target.value)}
-                    required>
-                    <option value="">Choose one</option>
-                    {Object.entries(categoryLabels).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
+      <nav className="step-tabs" aria-label="Form progress">
+        <div className="step-bar" aria-hidden="true">
+          <i style={{ width: `${(STEPS.filter((_, index) => !stepErrors[index]).length / STEPS.length) * 100}%` }} />
+        </div>
+        <ol>
+          {STEPS.map((label, index) => (
+            <li key={label}>
+              <button
+                type="button"
+                className={`${index === step ? "current" : ""} ${stepErrors[index] ? "" : "done"}`}
+                aria-current={index === step ? "step" : undefined}
+                onClick={() => goTo(index)}
+              >
+                <span className="step-mark">{stepErrors[index] ? index + 1 : "✓"}</span>
+                {label}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </nav>
+
+      <div className="donation-layout">
+        <form className="donation-form" onSubmit={(event) => event.preventDefault()} noValidate>
+          {STEPS[step] === "Start here" && (
+            <section>
+              <p className="form-kicker">Start here</p>
+              <h2>What would you like to donate?</h2>
+              <MultiSelectDropdown
+                label="Item category (choose more than one if it is, say, a sofa bed)"
+                value={draft.categories}
+                options={[
+                  ...Object.entries(categoryLabels)
+                    .filter(([value]) => value !== OTHER_CATEGORY)
+                    .map(([value, label]) => ({ value, label: label.charAt(0).toUpperCase() + label.slice(1) })),
+                  { value: OTHER_CATEGORY, label: "Others" },
+                ]}
+                exclusive={OTHER_CATEGORY}
+                max={MAX_CATEGORIES}
+                onChange={chooseCategories}
+              />
+              {saved && !isDraft && (
+                <p className="field-hint">The category cannot change after submitting. Start a new donation instead.</p>
+              )}
+              {mainCategory && categories.length > 1 && (
+                <p className="field-hint">
+                  Main category: {categoryLabels[mainCategory]}. The questions for each category you chose will appear.
+                </p>
+              )}
+              {choseOthers && (
+                <div className="privacy-note others-note">
+                  <strong>Thank you for your interest!</strong>
+                  <p>
+                    As we are just starting out, we will only start with the selected furniture categories. Do let us
+                    know if there are other items that you would like to donate and we will see how it can work out
+                    for our next iteration. Thank you.
+                  </p>
+                  <p>Items we won&rsquo;t deliver at the moment:</p>
+                  <ul>
+                    {NOT_COLLECTED_ITEMS.map((item) => (
+                      <li key={item}>{item}</li>
                     ))}
-                  </select>
-                </FormField>
+                  </ul>
+                  <p>If you are keen to donate these items, we will refer you to Ko Yang.</p>
+                </div>
               )}
-              {(config.subcategory || spec.itemTypes) && draft.category && (
-                <FormField label="Item type">
-                  {spec.itemTypes ? (
-                    <select
-                      value={
-                        otherType
-                          ? "Others"
-                          : spec.itemTypes.includes(draft.subcategory)
-                            ? draft.subcategory
-                            : ""
-                      }
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setOtherType(value === "Others");
-                        update("subcategory", value === "Others" ? "" : value);
-                      }}
+            </section>
+          )}
+
+          {STEPS[step] === "About item" && (
+            <section>
+              <p className="form-kicker">About item</p>
+              <h2>Tell us a little more about the item</h2>
+              <div className="form-grid">
+                {categories.map((category) => {
+                  const spec = specFor(category);
+                  if (!spec.itemTypes) return null;
+                  const label = categoryLabels[category] ?? category;
+                  return (
+                    <div key={category} className="wide form-grid">
+                      <SelectField
+                        label={`Item type (${label})`}
+                        value={draft.subcategories[category] ?? ""}
+                        options={spec.itemTypes}
+                        onChange={(value) => update("subcategories", { ...draft.subcategories, [category]: value })}
+                        required
+                      />
+                      {draft.subcategories[category] === OTHERS && (
+                        <FormField label={`Describe the ${label} type (up to ${OTHER_TYPE_MAX} characters)`}>
+                          <input
+                            value={draft.subcategoryOther[category] ?? ""}
+                            maxLength={OTHER_TYPE_MAX}
+                            onChange={(event) =>
+                              update("subcategoryOther", { ...draft.subcategoryOther, [category]: event.target.value })
+                            }
+                            required
+                          />
+                        </FormField>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="wide">
+                  <FormField label="Item description">
+                    <textarea
+                      value={draft.description}
+                      maxLength={MAX_DESCRIPTION_LENGTH}
+                      placeholder="For example: solid teak, bought in 2021, moving overseas"
+                      onChange={(event) => update("description", event.target.value)}
                       required
-                    >
-                      <option value="">Choose one</option>
-                      {spec.itemTypes.map((type) => (
-                        <option key={type}>{type}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      value={draft.subcategory}
-                      onChange={(event) =>
-                        update("subcategory", event.target.value)
-                      }
-                      placeholder="What is it?"
-                      maxLength={80}
                     />
-                  )}
-                </FormField>
-              )}
-              {otherType && (
-                <FormField label="Describe the type">
-                  <input
-                    value={draft.subcategory}
-                    onChange={(event) =>
-                      update("subcategory", event.target.value)
-                    }
-                    placeholder="e.g. day bed, shoe cabinet"
-                    maxLength={80}
-                    required
-                  />
-                </FormField>
-              )}
-              {draft.category && (
-                <FormField
-                  label={spec.brandRecommended ? "Brand (recommended)" : "Brand (optional)"}
-                >
+                  </FormField>
+                </div>
+                <FormField label={brandRequired ? "Brand" : "Brand (optional)"}>
                   <input
                     value={draft.brand}
+                    maxLength={BRAND_MAX}
                     onChange={(event) => update("brand", event.target.value)}
-                    maxLength={MAX_BRAND_LENGTH}
+                    required={brandRequired}
                   />
                 </FormField>
-              )}
-              {draft.category && (
-                <FormField
-                  label={spec.brandRecommended ? "Model number (recommended)" : "Model number (optional)"}
-                >
+                <FormField label="Model number (optional)">
                   <input
                     value={draft.modelNumber}
-                    onChange={(event) =>
-                      update("modelNumber", event.target.value)
-                    }
-                    maxLength={MAX_BRAND_LENGTH}
+                    maxLength={BRAND_MAX}
+                    onChange={(event) => update("modelNumber", event.target.value)}
                   />
                 </FormField>
-              )}
-              {config.title && (
-                <div className="wide">
-                  <FormField label="Listing title">
+              </div>
+            </section>
+          )}
+
+          {STEPS[step] === "Dimensions" && (
+            <section>
+              <p className="form-kicker">Dimensions</p>
+              <h2>What are the dimensions?</h2>
+              <p className="field-hint">
+                Approximate measurements are okay. {DIMENSION_HINTS[mainCategory] ?? ""}
+              </p>
+              <div className="form-grid four">
+                {(
+                  [
+                    ["widthCm", "Width (W)"],
+                    ["lengthCm", "Length (L)"],
+                    ["depthCm", "Depth (D)"],
+                    ["heightCm", "Height (H)"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <FormField key={key} label={`${label}, cm`}>
                     <input
-                      value={draft.title}
-                      onChange={(event) => update("title", event.target.value)}
-                      required
-                      minLength={MIN_TITLE_LENGTH}
-                      maxLength={MAX_TITLE_LENGTH}
+                      type="number"
+                      min={MIN_DIMENSION_CM}
+                      max={MAX_DIMENSION_CM}
+                      value={draft[key]}
+                      onChange={(event) => update(key, event.target.value)}
                     />
                   </FormField>
-                </div>
-              )}
-              {config.condition && (
-                <fieldset className="choice-field wide">
-                  <legend>Condition</legend>
-                  {conditionOptions.map((option) => (
-                    <label key={option.value} className="condition-option">
-                      <input
-                        type="radio"
-                        name="condition"
-                        value={option.value}
-                        checked={draft.condition === option.value}
-                        onChange={() => update("condition", option.value)}
-                        required
-                      />{" "}
-                      <strong>{option.label}</strong>
-                      <span className="muted-text"> — {option.definition}</span>
-                    </label>
-                  ))}
-                </fieldset>
-              )}
-              <div className="wide">
-                <YesNo
-                  label="Does it need any repair before use?"
-                  value={draft.needsRepair}
-                  onChange={(value) => update("needsRepair", value)}
+                ))}
+              </div>
+              <SelectField
+                label="How were these measured?"
+                value={draft.dimensionsApproximate}
+                options={MEASURED_OPTIONS}
+                onChange={(value) => update("dimensionsApproximate", value as Draft["dimensionsApproximate"])}
+                required
+              />
+            </section>
+          )}
+
+          {STEPS[step] === "Usage period" && (
+            <section>
+              <p className="form-kicker">Usage period</p>
+              <h2>How long have you been using this item?</h2>
+              <div className="form-grid">
+                <SelectField
+                  label="Years"
+                  value={draft.usageYears}
+                  options={YEAR_OPTIONS}
+                  onChange={(value) => update("usageYears", value)}
+                  required
+                />
+                <SelectField
+                  label="Months"
+                  value={draft.usageMonths}
+                  options={MONTH_OPTIONS}
+                  onChange={(value) => update("usageMonths", value)}
+                  required
                 />
               </div>
-              {config.quantity && (
-                <FormField label="Quantity">
-                  <input
-                    type="number"
-                    min={MIN_QUANTITY}
-                    max={MAX_QUANTITY}
-                    step={1}
-                    value={draft.quantity}
-                    onChange={(event) =>
-                      update("quantity", Number(event.target.value))
-                    }
-                  />
-                </FormField>
-              )}
-              {config.conditionNotes && (
+            </section>
+          )}
+
+          {STEPS[step] === "Condition" && (
+            <section>
+              <p className="form-kicker">Condition</p>
+              <h2>Overall condition</h2>
+              <div className="form-grid">
+                <SelectField
+                  label="What condition is the item in?"
+                  value={draft.condition}
+                  options={conditionOptions.map((option) => ({ value: option.value, label: option.label }))}
+                  onChange={(value) => update("condition", value)}
+                  hint={conditionOptions.find((option) => option.value === draft.condition)?.definition}
+                  required
+                />
+                <ConditionIssueFields value={issueAnswers} onChange={setIssueAnswers} withText={false} />
                 <div className="wide">
-                  <FormField label="Honest condition note">
+                  <FormField
+                    label={
+                      hasTickedIssue(issueAnswers.types)
+                        ? "Please elaborate on the issues you ticked"
+                        : "Anything else we should know about the condition? (optional)"
+                    }
+                  >
                     <textarea
                       value={draft.conditionNotes}
-                      onChange={(event) =>
-                        update("conditionNotes", event.target.value)
-                      }
-                      placeholder="Mention visible wear, stains, repairs or missing pieces."
-                      minLength={MIN_CONDITION_NOTES_LENGTH}
                       maxLength={MAX_CONDITION_NOTES_LENGTH}
-                      required
+                      onChange={(event) => update("conditionNotes", event.target.value)}
                     />
                   </FormField>
                 </div>
-              )}
-            </div>
-            {questions.length > 0 && (
+              </div>
+              <p className="condition-footnote">{CONDITION_FOOTNOTE}</p>
+            </section>
+          )}
+
+          {STEPS[step] === "Photos" && (
+            <section>
+              <p className="form-kicker">Photos</p>
+              <h2>Upload photos of the item</h2>
+              <p className="field-hint">
+                At least {MIN_PHOTOS} and up to {MAX_PHOTOS} photos, 10 MB each. You have {photos.length}. The first
+                photo is shown on the item card.
+              </p>
+              <div className="photo-slots">
+                {slots.map((slot) => {
+                  const inSlot = orderedPhotos.filter((photo) => photo.slot === slot.key);
+                  const canAdd = photos.length < MAX_PHOTOS && (slot.key === "additional" || inSlot.length === 0);
+                  return (
+                    <div className="photo-slot" key={slot.key}>
+                      <strong>
+                        {slot.label}
+                        {slot.optional ? " (optional)" : " *"}
+                      </strong>
+                      <div className="photo-grid">
+                        {inSlot.map((photo) => (
+                          <figure key={photo.id}>
+                            <img src={photo.preview} alt={slot.label} />
+                            {orderedPhotos[0]?.id === photo.id && <figcaption>Shown</figcaption>}
+                            <button type="button" onClick={() => removePhoto(photo.id)} aria-label={`Remove ${slot.label}`}>
+                              ×
+                            </button>
+                          </figure>
+                        ))}
+                        {canAdd && (
+                          <label className="photo-add">
+                            ＋<span>{inSlot.length ? "Add another" : "Add photo"}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple={slot.key === "additional"}
+                              onChange={(event) => addPhotos(slot.key, event)}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {STEPS[step] === "Item-specific" && (
+            <section>
+              <p className="form-kicker">Item-specific</p>
+              <h2>A few questions about this {categoryLabels[mainCategory] ?? "item"}</h2>
               <div className="form-grid">
                 {questions.map((question) => (
                   <DetailQuestion
                     key={question.key}
                     question={question}
-                    value={draft.details[question.key] ?? ""}
+                    value={details[question.key]}
+                    otherValue={question.otherKey ? textValue(details[question.otherKey]) : ""}
                     onChange={(value) => updateDetail(question.key, value)}
+                    onOtherChange={(value) => question.otherKey && updateDetail(question.otherKey, value)}
                   />
                 ))}
-                {reportsIssue(draft.category, draft.details) && (
-                  <ConditionIssueFields value={issueAnswers} onChange={setIssueAnswers} />
-                )}
-              </div>
-            )}
-            {(config.petHousehold || config.smokingHousehold) && (
-              <fieldset className="choice-field">
-                <legend>Household disclosures</legend>
                 {config.petHousehold && (
-                  <YesNo
-                    label="Has this item been in a home with pets?"
+                  <SelectField
+                    label="Household environment: pets"
                     value={draft.petHousehold}
-                    onChange={(value) => update("petHousehold", value)}
+                    options={[
+                      { value: "no", label: "Pet-free" },
+                      { value: "yes", label: "Pets in household" },
+                    ]}
+                    onChange={(value) => update("petHousehold", value as Draft["petHousehold"])}
+                    required
                   />
                 )}
                 {config.smokingHousehold && (
-                  <YesNo
-                    label="Has this item been in a home where people smoke?"
+                  <SelectField
+                    label="Household environment: smoking"
                     value={draft.smokingHousehold}
-                    onChange={(value) => update("smokingHousehold", value)}
+                    options={[
+                      { value: "no", label: "Smoke-free" },
+                      { value: "yes", label: "Smoking household" },
+                    ]}
+                    onChange={(value) => update("smokingHousehold", value as Draft["smokingHousehold"])}
+                    required
                   />
                 )}
-              </fieldset>
-            )}
-            {config.photos && (
-              <div className="photo-field">
-                <strong>Photos</strong>
-                <p>
-                  {draft.category
-                    ? "Please include:"
-                    : "Add the front, side and any visible wear."}{" "}
-                  Up to five images, 10 MB each.
-                </p>
-                {draft.category && (
-                  <ul className="photo-checklist">
-                    {spec.photoChecklist.map((shot) => (
-                      <li key={shot}>{shot}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="photo-grid">
-                  {photos.map((photo, index) => (
-                    <figure key={photo.id}>
-                      <img
-                        src={photo.preview}
-                        alt={`Selected furniture ${index + 1}`}
-                      />
-                      {index === 0 && <figcaption>Primary</figcaption>}
-                      <button
-                        type="button"
-                        onClick={() => removePhoto(photo.id)}
-                        aria-label={`Remove photo ${index + 1}`}
-                      >
-                        ×
-                      </button>
-                    </figure>
-                  ))}
-                  {photos.length < 5 && (
-                    <label className="photo-add">
-                      ＋<span>Add photos</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        onChange={addPhotos}
-                      />
-                    </label>
-                  )}
-                </div>
               </div>
-            )}
-          </section>
-        )}
+            </section>
+          )}
 
-        {step === 2 && (
-          <section>
-            <p className="form-kicker">The practical bits</p>
-            <h2>Will it fit—and can it move?</h2>
-            <div className="form-grid three">
-              {config.widthCm && (
-                <FormField label="Width (cm)">
-                  <input
-                    type="number"
-                    min={MIN_DIMENSION_CM}
-                    max={MAX_DIMENSION_CM}
-                    value={draft.widthCm}
-                    onChange={(event) => update("widthCm", event.target.value)}
-                    required
-                  />
-                </FormField>
-              )}
-              {config.depthCm && (
-                <FormField label="Depth (cm)">
-                  <input
-                    type="number"
-                    min={MIN_DIMENSION_CM}
-                    max={MAX_DIMENSION_CM}
-                    value={draft.depthCm}
-                    onChange={(event) => update("depthCm", event.target.value)}
-                    required
-                  />
-                </FormField>
-              )}
-              {config.heightCm && (
-                <FormField label="Height (cm)">
-                  <input
-                    type="number"
-                    min={MIN_DIMENSION_CM}
-                    max={MAX_DIMENSION_CM}
-                    value={draft.heightCm}
-                    onChange={(event) => update("heightCm", event.target.value)}
-                    required
-                  />
-                </FormField>
-              )}
-            </div>
-            {config.widthCm && (
-              <fieldset className="choice-field">
-                <legend>How were these measured?</legend>
-                <label>
-                  <input
-                    type="radio"
-                    checked={draft.dimensionsApproximate === "exact"}
-                    onChange={() => update("dimensionsApproximate", "exact")}
-                  />{" "}
-                  Measured with a tape
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    checked={draft.dimensionsApproximate === "approximate"}
-                    onChange={() => update("dimensionsApproximate", "approximate")}
-                  />{" "}
-                  Estimated / approximate
-                </label>
-              </fieldset>
-            )}
-            <div className="form-grid">
-              {config.neighbourhood && (
-                <FormField label="Neighbourhood">
-                  <select
+          {STEPS[step] === "Collection details" && (
+            <section>
+              <p className="form-kicker">Collection details</p>
+              <h2>Where and when should the item be collected?</h2>
+              <div className="privacy-note">
+                <strong>Your exact address is not published.</strong>
+                <p>Only the area is used for matching. Precise handover details are shared after a match.</p>
+              </div>
+              <div className="form-grid">
+                {config.neighbourhood && (
+                  <SelectField
+                    label="Area"
                     value={draft.neighbourhood}
-                    onChange={(event) =>
-                      update("neighbourhood", event.target.value)
-                    }
+                    options={neighbourhoods}
+                    onChange={(value) => update("neighbourhood", value)}
                     required
-                  >
-                    <option value="">Choose one</option>
-                    {neighbourhoods.map((area) => (
-                      <option key={area}>{area}</option>
-                    ))}
-                  </select>
-                </FormField>
-              )}
-              <FormField label="Pick-up address">
-                <input
-                  value={draft.pickupAddress}
-                  maxLength={200}
-                  placeholder="e.g. 88 Tampines Road"
-                  onChange={(event) =>
-                    update("pickupAddress", event.target.value)
-                  }
-                  required
-                />
-              </FormField>
-              <FormField label="Postal code">
-                <input
-                  value={draft.postalCode}
-                  inputMode="numeric"
-                  maxLength={7}
-                  placeholder="e.g. 529889"
-                  onChange={(event) => update("postalCode", event.target.value)}
-                  required
-                />
-              </FormField>
-              <FormField label="Collect by (at least 3 days from today)">
-                <input
-                  type="date"
-                  min={addDays(todaySgt(), MIN_COLLECTION_DAYS)}
-                  value={draft.expectedDeliveryDate}
-                  onChange={(event) =>
-                    update("expectedDeliveryDate", event.target.value)
-                  }
-                  required
-                />
-              </FormField>
-              {config.floor && (
-                <FormField label="Floor">
+                  />
+                )}
+                <FormField label="Address">
                   <input
-                    type="number"
-                    min={MIN_FLOOR}
-                    max={MAX_FLOOR}
-                    value={draft.floor}
-                    onChange={(event) => update("floor", event.target.value)}
+                    value={draft.pickupAddress}
+                    maxLength={200}
+                    placeholder="e.g. 88 Tampines Road"
+                    onChange={(event) => update("pickupAddress", event.target.value)}
                     required
                   />
                 </FormField>
-              )}
-              {config.hasLift && (
-                <FormField label="Lift available">
-                  <select
+                <FormField label="Postal code">
+                  <input
+                    value={draft.postalCode}
+                    inputMode="numeric"
+                    maxLength={7}
+                    placeholder="e.g. 529889"
+                    onChange={(event) => update("postalCode", event.target.value)}
+                    required
+                  />
+                </FormField>
+                <FormField label="When does the item need to be collected?">
+                  <input
+                    type="date"
+                    value={draft.expectedDeliveryDate}
+                    onChange={(event) => update("expectedDeliveryDate", event.target.value)}
+                    required
+                  />
+                  {draft.expectedDeliveryDate &&
+                    draft.expectedDeliveryDate < addDays(todaySgt(), MIN_COLLECTION_DAYS) && (
+                      <small className="error">We will need at least {MIN_COLLECTION_DAYS} days to make the delivery.</small>
+                    )}
+                </FormField>
+                {config.floor && (
+                  <FormField label="Floor">
+                    <input
+                      type="number"
+                      min={MIN_FLOOR}
+                      max={MAX_FLOOR}
+                      value={draft.floor}
+                      onChange={(event) => update("floor", event.target.value)}
+                      required
+                    />
+                  </FormField>
+                )}
+                {config.hasLift && (
+                  <SelectField
+                    label="Lift available"
                     value={draft.hasLift}
-                    onChange={(event) => update("hasLift", event.target.value)}
+                    options={YES_NO_OPTIONS}
+                    onChange={(value) => update("hasLift", value)}
                     required
-                  >
-                    <option value="">Choose one</option>
-                    <option value="yes">Yes</option>
-                    <option value="no">No</option>
-                  </select>
-                </FormField>
-              )}
-              {config.fitsInLift && (
-                <FormField label="Fits inside lift">
-                  <select
+                  />
+                )}
+                {config.fitsInLift && (
+                  <SelectField
+                    label="Fits inside lift"
                     value={draft.fitsInLift}
-                    onChange={(event) =>
-                      update("fitsInLift", event.target.value)
-                    }
-                  >
-                    <option value="">Not sure</option>
-                    <option value="yes">Yes</option>
-                    <option value="no">No</option>
-                  </select>
-                </FormField>
-              )}
-              {config.disassembly && (
-                <FormField label="Can it be dismantled?">
-                  <select
+                    options={FITS_IN_LIFT_OPTIONS}
+                    onChange={(value) => update("fitsInLift", value)}
+                  />
+                )}
+                {config.disassembly && !asksDisassembly && (
+                  <SelectField
+                    label="Can it be dismantled?"
                     value={draft.disassembly}
-                    onChange={(event) =>
-                      update("disassembly", event.target.value)
-                    }
-                  >
-                    <option value="not_sure">Not sure</option>
-                    <option value="already">Already dismantled</option>
-                    <option value="yes">Yes</option>
-                    <option value="no">No</option>
-                  </select>
-                </FormField>
-              )}
-              {config.delivery && (
-                <FormField label="Can you help deliver?">
-                  <select
+                    options={DISASSEMBLY_OPTIONS}
+                    onChange={(value) => update("disassembly", value)}
+                  />
+                )}
+                {config.delivery && (
+                  <SelectField
+                    label="Can you help deliver?"
                     value={draft.delivery}
-                    onChange={(event) => update("delivery", event.target.value)}
+                    options={DELIVERY_OPTIONS}
+                    onChange={(value) => update("delivery", value)}
                     required
-                  >
-                    <option value="">Choose one</option>
-                    <option value="network">Yes, across our network</option>
-                    <option value="local">Yes, near my area</option>
-                    <option value="maybe">Possibly—contact me</option>
-                    <option value="no">No, collection only</option>
-                  </select>
-                </FormField>
-              )}
-            </div>
-            <fieldset className="choice-field">
-              <legend>When can the item be handed over?</legend>
-              <label>
-                <input
-                  type="radio"
-                  checked={draft.availableFrom === "now"}
-                  onChange={() => update("availableFrom", "now")}
-                />{" "}
-                Any time now
-              </label>
-              <label>
-                <input
-                  type="radio"
-                  checked={draft.availableFrom === "date"}
-                  onChange={() => update("availableFrom", "date")}
-                />{" "}
-                From a later date
-              </label>
-              <label>
-                <input
-                  type="radio"
-                  checked={draft.availableFrom === "not_sure"}
-                  onChange={() => update("availableFrom", "not_sure")}
-                />{" "}
-                Not sure yet
-              </label>
-              {draft.availableFrom === "date" && (
-                <input
-                  type="date"
-                  value={draft.availableFromDate}
-                  onChange={(event) => update("availableFromDate", event.target.value)}
+                  />
+                )}
+                <SelectField
+                  label="When can the item be handed over?"
+                  value={draft.availableFrom}
+                  options={AVAILABLE_FROM_OPTIONS}
+                  onChange={(value) => update("availableFrom", (value || "now") as Draft["availableFrom"])}
                 />
-              )}
-            </fieldset>
-            {config.deadlineType && (
-              <fieldset className="choice-field">
-                <legend>Collection deadline</legend>
-                <label>
-                  <input
-                    type="radio"
-                    checked={draft.deadlineType === "flexible"}
-                    onChange={() => update("deadlineType", "flexible")}
-                  />{" "}
-                  Flexible
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    checked={draft.deadlineType === "specific"}
-                    onChange={() => update("deadlineType", "specific")}
-                  />{" "}
-                  Specific date
-                </label>
-                {draft.deadlineType === "specific" &&
-                  config.collectionDeadline && (
+                {draft.availableFrom === "date" && (
+                  <FormField label="Available from">
+                    <input
+                      type="date"
+                      value={draft.availableFromDate}
+                      onChange={(event) => update("availableFromDate", event.target.value)}
+                    />
+                  </FormField>
+                )}
+                {config.deadlineType && (
+                  <SelectField
+                    label="Collection deadline"
+                    value={draft.deadlineType}
+                    options={DEADLINE_OPTIONS}
+                    onChange={(value) => update("deadlineType", (value || "flexible") as Draft["deadlineType"])}
+                  />
+                )}
+                {config.deadlineType && draft.deadlineType === "specific" && config.collectionDeadline && (
+                  <FormField label="Deadline date">
                     <input
                       type="date"
                       value={draft.collectionDeadline}
-                      onChange={(event) =>
-                        update("collectionDeadline", event.target.value)
-                      }
+                      onChange={(event) => update("collectionDeadline", event.target.value)}
                     />
-                  )}
-              </fieldset>
-            )}
-            {config.availability && (
-              <fieldset className="choice-field">
-                <legend>Preferred collection times</legend>
-                {[
-                  "Weekday daytime",
-                  "Weekday evening",
-                  "Saturday",
-                  "Sunday",
-                  "Flexible",
-                ].map((value) => (
-                  <label key={value}>
+                  </FormField>
+                )}
+                {config.availability && (
+                  <MultiSelectDropdown
+                    label="Preferred collection times"
+                    value={draft.availability}
+                    options={COLLECTION_TIMES}
+                    onChange={(value) => update("availability", value)}
+                  />
+                )}
+                {config.contactName && (
+                  <FormField label="Contact name">
+                    <input
+                      value={draft.contactName}
+                      onChange={(event) => update("contactName", event.target.value)}
+                      maxLength={MAX_CONTACT_NAME_LENGTH}
+                      required
+                    />
+                  </FormField>
+                )}
+                {config.whatsapp && (
+                  <FormField label="WhatsApp number">
+                    <input
+                      type="tel"
+                      value={draft.whatsapp}
+                      onChange={(event) => update("whatsapp", event.target.value)}
+                      placeholder="+65 9123 4567"
+                      required
+                    />
+                  </FormField>
+                )}
+              </div>
+              <div className="declarations">
+                {config.safeToUse && (
+                  <label>
                     <input
                       type="checkbox"
-                      checked={draft.availability.includes(value)}
-                      onChange={() => toggleAvailability(value)}
+                      checked={draft.safeToUse}
+                      onChange={(event) => update("safeToUse", event.target.checked)}
                     />{" "}
-                    {value}
+                    The item is safe and usable as described.
                   </label>
-                ))}
-              </fieldset>
-            )}
-          </section>
-        )}
-        {step === 3 && (
-          <section>
-            <p className="form-kicker">Confirm</p>
-            <h2>Who should coordinate the handover?</h2>
-            <div className="privacy-note">
-              <strong>Your exact address is not published.</strong>
-              <p>
-                Only the neighbourhood is used for matching. Precise handover
-                details can be shared after you accept a match.
-              </p>
-            </div>
-            <div className="form-grid">
-              {config.contactName && (
-                <FormField label="Contact name">
-                  <input
-                    value={draft.contactName}
-                    onChange={(event) =>
-                      update("contactName", event.target.value)
-                    }
-                    maxLength={MAX_CONTACT_NAME_LENGTH}
-                    required
-                  />
-                </FormField>
-              )}
-              {config.whatsapp && (
-                <FormField label="WhatsApp number">
-                  <input
-                    type="tel"
-                    value={draft.whatsapp}
-                    onChange={(event) => update("whatsapp", event.target.value)}
-                    placeholder="+65 9123 4567"
-                    pattern={WHATSAPP_PATTERN.source}
-                    title="e.g. +65 9123 4567"
-                    required
-                  />
-                </FormField>
-              )}
-            </div>
-            <div className="declarations">
-              {config.safeToUse && (
+                )}
+                {config.offeredFree && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draft.offeredFree}
+                      onChange={(event) => update("offeredFree", event.target.checked)}
+                    />{" "}
+                    The item is offered without charge.
+                  </label>
+                )}
+                {config.contactConsent && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draft.contactConsent}
+                      onChange={(event) => update("contactConsent", event.target.checked)}
+                    />{" "}
+                    I agree to be contacted about collection and handover.
+                  </label>
+                )}
                 <label>
                   <input
                     type="checkbox"
-                    checked={draft.safeToUse}
-                    onChange={(event) =>
-                      update("safeToUse", event.target.checked)
-                    }
+                    checked={draft.deliveryCostAcknowledged}
+                    onChange={(event) => update("deliveryCostAcknowledged", event.target.checked)}
                   />{" "}
-                  The item is safe and usable as described.
+                  Yes, I understand that I&rsquo;ll need to cover the delivery cost for the item to reach the
+                  recipient.
                 </label>
-              )}
-              {config.offeredFree && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.offeredFree}
-                    onChange={(event) =>
-                      update("offeredFree", event.target.checked)
-                    }
-                  />{" "}
-                  The item is offered without charge.
-                </label>
-              )}
-              {config.contactConsent && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.contactConsent}
-                    onChange={(event) =>
-                      update("contactConsent", event.target.checked)
-                    }
-                  />{" "}
-                  I agree to be contacted about collection and handover.
-                </label>
-              )}
-              <label>
-                <input
-                  type="checkbox"
-                  checked={draft.deliveryCostAcknowledged}
-                  onChange={(event) =>
-                    update("deliveryCostAcknowledged", event.target.checked)
-                  }
-                />{" "}
-                I understand that I&rsquo;ll need to cover the delivery cost for
-                the item to reach the recipient.
-              </label>
-            </div>
-            <div className="review-card">
-              <span>
-                {draft.quantity} ×{" "}
-                {CONDITION_LABELS[draft.condition] ?? draft.condition}
-              </span>
-              <h3>{draft.title}</h3>
-              <p>
-                {draft.neighbourhood} · {draft.widthCm} × {draft.depthCm} ×{" "}
-                {draft.heightCm} cm · {photos.length} photo
-                {photos.length === 1 ? "" : "s"}
-              </p>
-            </div>
-          </section>
-        )}
-
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="form-actions">
-          {step > 1 && (
-            <button
-              type="button"
-              className="back-button"
-              onClick={() => {
-                setError("");
-                setStep(step - 1);
-              }}
-            >
-              ← Back
-            </button>
-          )}{" "}
-          {step < 3 ? (
-            <Button type="button" onClick={next}>
-              Continue →
-            </Button>
-          ) : (
-            <Button type="submit" disabled={submitting}>
-              {submitting ? "Uploading and submitting…" : "Submit donation"}
-            </Button>
+              </div>
+            </section>
           )}
-        </div>
-      </form>
+
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+          {notice && <p className="form-notice">{notice}</p>}
+          <div className="form-actions step-nav">
+            {step > 0 && (
+              <button type="button" className="back-button" onClick={() => goTo(step - 1)}>
+                ← Back
+              </button>
+            )}
+            {step < STEPS.length - 1 && (
+              <Button type="button" className="secondary" onClick={next} disabled={choseOthers}>
+                Continue →
+              </Button>
+            )}
+          </div>
+        </form>
+
+        <aside className="live-preview" aria-label="Preview of your furniture page">
+          <p className="form-kicker">Live preview</p>
+          {preview}
+        </aside>
+      </div>
+
+      <div className="form-sticky-bar">
+        <Button
+          type="button"
+          onClick={submit}
+          disabled={Boolean(busy) || choseOthers || !complete}
+          title={complete ? undefined : stepErrors[firstIncomplete]}
+        >
+          {busy === "submit" ? "Submitting…" : saved && !isDraft ? "Save changes" : "Submit"}
+        </Button>
+        {isDraft && (
+          <Button type="button" className="secondary" onClick={saveDraft} disabled={Boolean(busy) || choseOthers}>
+            {busy === "draft" ? "Saving…" : "Save draft"}
+          </Button>
+        )}
+        <Button type="button" className="secondary see-preview" onClick={() => setShowPreview(true)}>
+          See preview
+        </Button>
+      </div>
     </main>
   );
+}
+
+// The form's state from a saved item (a draft being continued, or an edit).
+function draftFromItem(item: FurnitureView): Partial<Draft> {
+  const categories = item.categories?.length ? item.categories : item.category ? [item.category] : [];
+  const types = item.subcategories ?? (item.category && item.subcategory ? { [item.category]: item.subcategory } : {});
+  const subcategories: Record<string, string> = {};
+  const subcategoryOther: Record<string, string> = {};
+  for (const [category, type] of Object.entries(types)) {
+    const known = specFor(category).itemTypes;
+    if (!known || known.includes(type)) subcategories[category] = type;
+    else {
+      subcategories[category] = OTHERS;
+      subcategoryOther[category] = type;
+    }
+  }
+  const details: Details = {};
+  for (const [key, value] of Object.entries(item.details ?? {})) {
+    details[key] = Array.isArray(value) ? value : String(value);
+  }
+  const dims = item.dimensionsCm ?? {};
+  const collection = item.collection ?? {};
+  const availableFrom = collection.availableFrom;
+  const answer = (value: unknown): "" | "yes" | "no" => (value === "yes" || value === true ? "yes" : value === "no" ? "no" : "");
+  return {
+    categories,
+    subcategories,
+    subcategoryOther,
+    description: item.description ?? "",
+    brand: item.brand ?? "",
+    modelNumber: item.modelNumber ?? "",
+    details,
+    condition: item.condition ?? "",
+    conditionNotes: item.conditionNotes ?? "",
+    usageYears: item.usage ? String(item.usage.years ?? 0) : "",
+    usageMonths: item.usage ? String(item.usage.months ?? 0) : "",
+    widthCm: dims.width ? String(dims.width) : "",
+    lengthCm: dims.length ? String(dims.length) : "",
+    depthCm: dims.depth ? String(dims.depth) : "",
+    heightCm: dims.height ? String(dims.height) : "",
+    dimensionsApproximate:
+      item.dimensionsApproximate === true ? "approximate" : item.dimensionsApproximate === false ? "exact" : "",
+    neighbourhood: item.location?.district ?? "",
+    pickupAddress: item.private?.pickupAddress ?? "",
+    postalCode: item.private?.postalCode ?? "",
+    expectedDeliveryDate: item.expectedDeliveryDate ?? "",
+    floor: collection.floor !== undefined && collection.floor !== null ? String(collection.floor) : "",
+    hasLift: collection.hasLift === true ? "yes" : collection.hasLift === false ? "no" : "",
+    fitsInLift: collection.fitsInLift ?? "",
+    disassembly: collection.disassembly ?? "",
+    delivery: collection.deliveryArea ?? "",
+    deadlineType: collection.deadlineType === "specific" ? "specific" : "flexible",
+    collectionDeadline: collection.availableUntil ?? "",
+    availability: collection.availability ?? [],
+    availableFrom: availableFrom === "not_sure" ? "not_sure" : availableFrom && availableFrom !== "now" ? "date" : "now",
+    availableFromDate: availableFrom && !["now", "not_sure"].includes(availableFrom) ? availableFrom : "",
+    safeToUse: Boolean(item.safety?.donorConfirmedSafe),
+    offeredFree: Boolean(item.safety?.offeredFree),
+    petHousehold: answer(item.safety?.petHousehold),
+    smokingHousehold: answer(item.safety?.smokingHousehold),
+    deliveryCostAcknowledged: Boolean(item.deliveryCostAcknowledged),
+  };
 }
 
 function DetailQuestion({
   question,
   value,
+  otherValue,
   onChange,
+  onOtherChange,
 }: {
   question: Question;
-  value: string;
-  onChange: (value: string) => void;
+  value: string | string[] | undefined;
+  otherValue: string;
+  onChange: (value: string | string[]) => void;
+  onOtherChange: (value: string) => void;
 }) {
   const label = question.optional ? `${question.label} (optional)` : question.label;
+  const withUnit = question.unit && question.kind !== "choice" ? `${label} (${question.unit})` : label;
+  const hasOther = value === OTHERS || (Array.isArray(value) && value.includes(OTHERS));
+  const other = question.otherKey && hasOther && (
+    <FormField label={`${question.label}: please describe (up to ${OTHER_TEXT_MAX} characters)`}>
+      <input value={otherValue} maxLength={OTHER_TEXT_MAX} onChange={(event) => onOtherChange(event.target.value)} />
+    </FormField>
+  );
+
   if (question.kind === "choice") {
     return (
-      <FormField label={label}>
-        <select
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
+      <>
+        <SelectField
+          label={question.unit ? `${label} (${question.unit})` : label}
+          value={textValue(value)}
+          options={question.options ?? []}
+          onChange={onChange}
           required={!question.optional}
-        >
-          <option value="">Choose one</option>
-          {question.options?.map((option) => (
-            <option key={option}>{option}</option>
-          ))}
-        </select>
-      </FormField>
+        />
+        {other}
+      </>
+    );
+  }
+  if (question.kind === "multi") {
+    return (
+      <>
+        <MultiSelectDropdown label={label} value={listValue(value)} options={question.options ?? []} onChange={onChange} />
+        {other}
+      </>
     );
   }
   if (question.kind === "number") {
-    const notSure = value === NOT_SURE;
+    const text = textValue(value);
+    const notSure = text === NOT_SURE;
     return (
       <div>
-        <FormField label={question.unit ? `${label} (${question.unit})` : label}>
+        <FormField label={withUnit}>
           <input
             type="number"
-            min={0}
+            min={question.min ?? 0}
+            max={question.max}
             step="any"
-            value={notSure ? "" : value}
+            value={notSure ? "" : text}
             disabled={notSure}
             onChange={(event) => onChange(event.target.value)}
             required={!question.optional && !notSure}
           />
         </FormField>
         {question.allowNotSure && (
-          <label>
-            <input
-              type="checkbox"
-              checked={notSure}
-              onChange={(event) => onChange(event.target.checked ? NOT_SURE : "")}
-            />{" "}
-            Not sure
-          </label>
+          <SelectField
+            label="Or"
+            value={notSure ? NOT_SURE : ""}
+            placeholder="I know the measurement"
+            options={[NOT_SURE]}
+            onChange={(choice) => onChange(choice === NOT_SURE ? NOT_SURE : "")}
+          />
         )}
       </div>
     );
@@ -1153,37 +1347,8 @@ function DetailQuestion({
   return (
     <div className="wide">
       <FormField label={label}>
-        <textarea
-          value={value}
-          maxLength={500}
-          onChange={(event) => onChange(event.target.value)}
-        />
+        <textarea value={textValue(value)} maxLength={500} onChange={(event) => onChange(event.target.value)} />
       </FormField>
-    </div>
-  );
-}
-
-const NOT_SURE = "Not sure";
-
-// A required Yes / No answer: nothing is chosen until the donor picks one.
-function YesNo({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: "" | "yes" | "no";
-  onChange: (value: "yes" | "no") => void;
-}) {
-  return (
-    <div role="radiogroup" aria-label={label}>
-      <span>{label}</span>{" "}
-      <label>
-        <input type="radio" checked={value === "yes"} onChange={() => onChange("yes")} /> Yes
-      </label>{" "}
-      <label>
-        <input type="radio" checked={value === "no"} onChange={() => onChange("no")} /> No
-      </label>
     </div>
   );
 }

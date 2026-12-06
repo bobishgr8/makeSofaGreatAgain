@@ -36,6 +36,16 @@ DONOR_MESSAGES = {
         "Thanks for submitting your {title}! 🛋️\n"
         "We will let you know when we have a match.\n\nTrack it here: {link}"
     ),
+    # A saved draft submitted later (PRD EPIC 2).
+    "submit": (
+        "Thanks for submitting your {title}! 🛋️\n"
+        "We will let you know when we have a match.\n\nTrack it here: {link}"
+    ),
+    # PRD EPIC 2: the deliver-by date passed before the item was delivered.
+    "expire": (
+        "The deliver-by date for your {title} has passed, so we have cancelled the donation. "
+        "If it is still available, you can relist it with a new date: {link}"
+    ),
     "approve": (
         "Your {title} is now listed, so social workers can find it for families in need. "
         "We will let you know when there is a match.\n\n{link}"
@@ -130,6 +140,10 @@ SOCIAL_WORKER_MESSAGES = {
     "lapse_match": (
         "The donor of the {title} did not connect within 5 days, so the match has closed. "
         "Your case's need is open again.\n\n{link}"
+    ),
+    "expire": (
+        "The donor's deliver-by date for the {title} has passed, so the donation has been "
+        "cancelled. Your case's need is open again.\n\n{link}"
     ),
     "waitlist_promoted": (
         "Good news! The {title} you are waiting for is now matched to your case. "

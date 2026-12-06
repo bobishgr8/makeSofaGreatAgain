@@ -18,11 +18,11 @@
   "comfort_full_cm": 10,
   "fit_share": 0.6,
   "condition_shares": {
-    "brand_new": 1.0,
-    "like_new": 0.9,
-    "lightly_used": 0.8,
-    "well_used": 0.7,
-    "heavily_used": 0.5
+    "like_new": 1.0,
+    "good": 0.85,
+    "visible_wear": 0.7,
+    "minor_defect": 0.5,
+    "requires_repair": 0.2
   },
   "standard_weights": {
     "size": 20,

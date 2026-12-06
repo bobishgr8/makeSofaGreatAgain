@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import LoadingSpinner from "../../common/components/LoadingSpinner";
 import type { DonorStage } from "../../common/dto/FurnitureDTO";
 import CancelledView from "./states/CancelledView";
+import DraftView from "./states/DraftView";
 import DeliveredView from "./states/DeliveredView";
 import InDeliveryView from "./states/InDeliveryView";
 import MatchedView from "./states/MatchedView";
@@ -14,6 +15,7 @@ import "./DonorFurniture.css";
 
 // One screen per stage. A Record, so adding a stage without a screen fails to compile.
 const STAGE_VIEWS: Record<DonorStage, ComponentType<StageViewProps>> = {
+  drafts: DraftView,
   submitted: SubmittedView,
   matched: MatchedView,
   to_deliver: ToDeliverView,

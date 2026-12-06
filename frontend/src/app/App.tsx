@@ -5,16 +5,18 @@ import { useAuth, type Role } from "./AuthProvider";
 import { useEffect } from "react";
 import logo from "../assets/logo.png";
 
-// What each kind of visitor can reach (the Figma tab bars: donor Donate /
-// Status / Thanks / Help, social worker Furniture List / Status / Help).
-// Routes still check roles themselves; this only decides what is shown.
+// What each kind of visitor can reach. The donor's bar follows PRD EPIC 2:
+// Wishlist, What's Available and Appreciation, with no Donate button (Donate
+// is on the Your donations page). Routes still check roles themselves; this
+// only decides what is shown.
 const NAV: Record<Role | "guest" | "signedIn", Array<[string, string]>> = {
   guest: [["/furniture", "Furniture"], ["/wishlist", "Wishlist"], ["/donate", "Donate"], ["/help", "Help"]],
   signedIn: [["/furniture", "Furniture"], ["/wishlist", "Wishlist"], ["/help", "Help"]],
   donor: [
-    ["/donate", "Donate"],
     ["/donor", "Your donations"],
-    ["/thanks", "Thanks"],
+    ["/wishlist", "Wishlist"],
+    ["/furniture", "What's Available"],
+    ["/thanks", "Appreciation"],
     ["/help", "Help"],
     ["/profile", "Profile"],
   ],

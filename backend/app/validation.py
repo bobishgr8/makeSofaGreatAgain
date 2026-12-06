@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from flask import abort
 
+from .categories import CATEGORY_LABELS
 from .scoring import CONDITIONS
 
 # Singapore has been UTC+8 with no daylight saving since 1982. A fixed offset
@@ -82,21 +83,30 @@ MIN_TITLE_LENGTH = 3
 MAX_TITLE_LENGTH = 120
 
 MAX_SUBCATEGORY_LENGTH = 80
-MAX_BRAND_LENGTH = 80
-MAX_DETAILS = 20
+# PRD EPIC 1 Annex A 2c/2d: brand and model number, 30 characters each.
+MAX_BRAND_LENGTH = 30
+MAX_DESCRIPTION_LENGTH = 1000
+MAX_USAGE_YEARS = 50
+MAX_DETAILS = 30
+MAX_DETAIL_LIST = 12
 MAX_DETAIL_KEY_LENGTH = 40
 MAX_DETAIL_VALUE_LENGTH = 500
 
 MIN_CONDITION_NOTES_LENGTH = 5
 MAX_CONDITION_NOTES_LENGTH = 800
 
-MAX_PHOTOS = 5
+# Annex A 6: at least 5 photos, at most 8.
+MIN_PHOTOS = 5
+MAX_PHOTOS = 8
+# Annex A 2c: brand is required for the appliances.
+BRAND_REQUIRED = {"washing_machine", "fridge", "standing_fan"}
 
 # Today's five levels (scoring.CONDITIONS). A value from an older listing is
 # never sent back unchanged (the edit page sends only what changed), so it
 # stays on the listing and is mapped when read (scoring.normalise_condition).
 ALLOWED_CONDITIONS = set(CONDITIONS)
-# "Does it need any repair before use?" (details.needsRepair), required on new listings.
+# "Does it need any repair before use?" (details.needsRepair): asked by the old
+# form; today's condition scale has "Requires repair" itself. Still read.
 NEEDS_REPAIR_KEY = "needsRepair"
 YES_NO = ("Yes", "No")
 ALLOWED_FITS_IN_LIFT = {"yes", "no", "not_sure"}
@@ -161,7 +171,7 @@ def _check_details(details, errors):
                 return
         elif isinstance(value, list):
             # A tick-all-that-apply answer: a few short keys (the condition issue types).
-            if len(value) > MAX_DETAILS or not all(
+            if len(value) > MAX_DETAIL_LIST or not all(
                 isinstance(entry, str) and 0 < len(entry) <= MAX_DETAIL_KEY_LENGTH for entry in value
             ):
                 errors.append("Details lists must be a few short choices")
@@ -171,32 +181,50 @@ def _check_details(details, errors):
             return
 
 
-def condition_issue_errors(category, details, creating=False):
-    """The stains / odours / mould / pests answers for a bed or sofa
-    (rules.CONDITION_RISK_QUESTION). A new listing must answer, so that a
-    missing answer only ever means a listing older than the question. "Yes"
-    needs the issue types, a description and, for pests, the treatment."""
+def condition_issue_errors(category, details, creating=False, remarks=None):
+    """The condition ticks (Annex A 5b) and their follow-ups.
+
+    Today's form asks every item for a tick list (details.conditionIssues): the
+    issue types, or ["none"] for None of the above. Any tick needs the remarks
+    (Annex A 5c, the item's conditionNotes) and, for pests, the treatment.
+    Older bed / sofa listings answered a Yes/No question first
+    (rules.CONDITION_RISK_QUESTION); those answers are still checked on edit."""
     from .rules import (
-        CONDITION_ISSUES, CONDITION_RISK_QUESTION, ISSUE_TEXT_KEY, ISSUE_TEXT_MAX,
-        ISSUE_TYPES_KEY, PEST_TREATMENT, TREATED_ON_KEY, TREATMENT_KEY,
+        ALL_CONDITION_ISSUES, CONDITION_ISSUES, CONDITION_RISK_QUESTION, ISSUE_TEXT_KEY,
+        ISSUE_TEXT_MAX, ISSUE_TYPES_KEY, NO_ISSUES, PEST_TREATMENT, TREATED_ON_KEY, TREATMENT_KEY,
     )
 
-    question = CONDITION_RISK_QUESTION.get((category or "").lower())
-    if not question:
-        return []
     details = details if isinstance(details, dict) else {}
-    answer = details.get(question)
     errors = []
-    if creating and answer not in ("Yes", "No"):
-        errors.append("Tell us whether there are any stains, odours, mould or pests")
-    if answer != "Yes":
-        return errors
     types = details.get(ISSUE_TYPES_KEY)
-    if not isinstance(types, list) or not types or any(t not in CONDITION_ISSUES for t in types):
-        errors.append("Choose what kind of issue it is")
-    text = details.get(ISSUE_TEXT_KEY)
-    if not isinstance(text, str) or not text.strip() or len(text) > ISSUE_TEXT_MAX:
-        errors.append(f"Describe the issue in up to {ISSUE_TEXT_MAX} characters")
+    question = CONDITION_RISK_QUESTION.get((category or "").lower())
+    legacy = bool(question) and question in details
+
+    if legacy:
+        answer = details.get(question)
+        if answer not in ("Yes", "No"):
+            errors.append("Tell us whether there are any stains, odours, mould or pests")
+        if answer != "Yes":
+            return errors
+        if not isinstance(types, list) or not types or any(t not in ALL_CONDITION_ISSUES for t in types):
+            errors.append("Choose what kind of issue it is")
+        text = details.get(ISSUE_TEXT_KEY)
+        if not isinstance(text, str) or not text.strip() or len(text) > ISSUE_TEXT_MAX:
+            errors.append(f"Describe the issue in up to {ISSUE_TEXT_MAX} characters")
+    else:
+        if types is None and not creating:
+            return errors
+        if not isinstance(types, list) or not types:
+            errors.append("Tick any condition issues, or None of the above")
+            return errors
+        if any(t != NO_ISSUES and t not in CONDITION_ISSUES for t in types):
+            errors.append("Choose condition issues from the list")
+        if NO_ISSUES in types and len(types) > 1:
+            errors.append("None of the above cannot be ticked with an issue")
+        if any(t != NO_ISSUES for t in types) and remarks is not None:
+            if not isinstance(remarks, str) or len(remarks.strip()) < MIN_CONDITION_NOTES_LENGTH:
+                errors.append("Tell us more about the condition issues you ticked")
+
     if isinstance(types, list) and "pests" in types:
         treatment = details.get(TREATMENT_KEY)
         if treatment not in PEST_TREATMENT:
@@ -236,12 +264,37 @@ def validate_furniture(item: dict, creating: bool = False) -> list:
     _check_text_length(
         item.get("modelNumber"), "Model number", 0, MAX_BRAND_LENGTH, errors, required=False
     )
+    _check_text_length(
+        item.get("description"), "Item description", 0, MAX_DESCRIPTION_LENGTH, errors,
+        required=creating,
+    )
+    if creating and item.get("category") in BRAND_REQUIRED and not (item.get("brand") or "").strip():
+        errors.append("Brand is required for this item")
+    categories = item.get("categories")
+    if categories is not None:
+        if (not isinstance(categories, list) or not categories or len(categories) > 4
+                or not all(isinstance(c, str) and c in CATEGORY_LABELS and c != "other" for c in categories)):
+            errors.append("Categories must be a list of up to 4 categories we collect")
+        elif item.get("category") not in (None, "") and item.get("category") != categories[0]:
+            errors.append("The first category must be the item's main category")
+    usage = item.get("usage")
+    if usage is not None:
+        if not isinstance(usage, dict):
+            errors.append("Usage period must be an object")
+        else:
+            _check_int_range(usage.get("years", 0), "Years used", 0, MAX_USAGE_YEARS, errors)
+            _check_int_range(usage.get("months", 0), "Months used", 0, 11, errors)
+    elif creating:
+        errors.append("Tell us how long the item has been used")
     _check_details(item.get("details"), errors)
-    if creating or "details" in item:
-        errors += condition_issue_errors(item.get("category"), item.get("details"), creating)
-        repair = (item.get("details") or {}).get(NEEDS_REPAIR_KEY) if isinstance(item.get("details"), dict) else None
-        if (creating or repair is not None) and repair not in YES_NO:
-            errors.append("Tell us whether it needs any repair before use")
+    # Without the category (an edit sends only what changed), lifecycle.plan_edit
+    # checks the answers against the stored item's category instead.
+    if (creating or "details" in item) and item.get("category"):
+        remarks = item.get("conditionNotes", "") if creating or "conditionNotes" in item else None
+        errors += condition_issue_errors(item.get("category"), item.get("details"), creating, remarks)
+    repair = (item.get("details") or {}).get(NEEDS_REPAIR_KEY) if isinstance(item.get("details"), dict) else None
+    if repair is not None and repair not in YES_NO:
+        errors.append("Tell us whether it needs any repair before use")
 
     _check_choice(item.get("condition"), "Condition", ALLOWED_CONDITIONS, errors)
 
@@ -253,7 +306,7 @@ def validate_furniture(item: dict, creating: bool = False) -> list:
         if not isinstance(dimensions, dict):
             errors.append("Dimensions must be an object")
         else:
-            for axis in ("width", "depth", "height"):
+            for axis in ("width", "length", "depth", "height"):
                 if dimensions.get(axis) not in (None, "", 0):
                     _check_int_range(
                         dimensions.get(axis),
@@ -276,11 +329,15 @@ def validate_furniture(item: dict, creating: bool = False) -> list:
             _check_choice(safety.get("smokingHousehold"), "Smoking household", ALLOWED_ENVIRONMENT, errors)
 
     photos = item.get("photos")
-    if photos is not None:
+    if creating and photos is None:
+        errors.append(f"Add at least {MIN_PHOTOS} photos")
+    elif photos is not None:
         if not isinstance(photos, list):
             errors.append("Photos must be a list")
         elif len(photos) > MAX_PHOTOS:
             errors.append(f"You can add up to {MAX_PHOTOS} photos")
+        elif creating and len(photos) < MIN_PHOTOS:
+            errors.append(f"Add at least {MIN_PHOTOS} photos")
 
     collection = item.get("collection")
     if collection is not None:

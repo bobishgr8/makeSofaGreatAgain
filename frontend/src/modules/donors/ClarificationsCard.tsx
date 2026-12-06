@@ -96,19 +96,16 @@ function Question({
           <Link to={`/donor/furniture/${item.id}/edit`}>editing your donation</Link>.
         </p>
       ) : entry.options ? (
-        <div>
+        <select
+          aria-label={entry.question}
+          value={answer}
+          onChange={(event) => setAnswer(event.target.value)}
+        >
+          <option value="">Choose one</option>
           {entry.options.map((option) => (
-            <label key={option}>
-              <input
-                type="radio"
-                name={`answer-${entry.rule}`}
-                checked={answer === option}
-                onChange={() => setAnswer(option)}
-              />{" "}
-              {option}
-            </label>
+            <option key={option} value={option}>{option}</option>
           ))}
-        </div>
+        </select>
       ) : (
         <label>
           <span>Height in cm</span>{" "}

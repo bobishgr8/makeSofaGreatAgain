@@ -6,6 +6,7 @@ from flask import Blueprint, abort, g, jsonify, request
 from . import lifecycle
 from .auth import optional_user, require_auth
 from .firebase import get_db
+from .headers import item_header
 from .validation import (
     clean_postal_code,
     clean_text,
@@ -20,17 +21,10 @@ from .whatsapp import notify_new_listing
 furniture_bp = Blueprint("furniture", __name__, url_prefix="/api/furniture")
 COLLECTION = lifecycle.COLLECTION
 
-# "status" is deliberately absent: only lifecycle.py changes it.
-CREATE_FIELDS = {
-    "title", "category", "subcategory", "brand", "modelNumber", "details", "description", "condition",
-    "conditionNotes", "dimensionsCm", "dimensionsApproximate", "quantity", "photos", "location",
-    "collection", "safety", "expectedDeliveryDate",
-}
-EDITABLE = {
-    "title", "condition", "conditionNotes", "dimensionsCm", "dimensionsApproximate", "expectedDeliveryDate",
-    # The per-category answers, so a donor can answer a clarification (SC-19).
-    "details",
-}
+# "status" is deliberately absent: only lifecycle.py changes it. "title" is
+# built from the answers (headers.item_header).
+CREATE_FIELDS = lifecycle.DRAFT_FIELDS
+EDITABLE = lifecycle.EDITABLE_FIELDS
 PICKUP_ADDRESS_MAX_LEN = 200
 # The collect-by date must be at least this many days away (PRD EPIC 1).
 # Mirrors MIN_COLLECTION_DAYS in frontend/src/common/donationSpec.ts.
@@ -135,34 +129,64 @@ def list_my_furniture():
     return jsonify({"items": items, "counts": counts})
 
 
+def _draft_private(data):
+    """A draft keeps whatever address it has so far; blanks are allowed."""
+    private = {}
+    if data.get("pickupAddress"):
+        private["pickupAddress"] = _validated_pickup_address(data["pickupAddress"])
+    if data.get("postalCode"):
+        private["postalCode"] = _validated_postal_code(data["postalCode"])
+    return private
+
+
 @furniture_bp.post("")
 @require_auth({"donor", "admin", "social_worker"})
 def create_furniture():
+    """Submit a donation, or save it as a draft ({"draft": true}, PRD EPIC 2):
+    a draft needs only its category and is checked in full when submitted."""
     data = request.get_json(force=True)
-    require_fields(data, [
-        "title", "category", "condition", "location", "collection",
-        "expectedDeliveryDate", "pickupAddress", "postalCode",
-    ])
-    if data.get("deliveryCostAcknowledged") is not True:
-        abort(400, description="Please confirm you will cover the delivery cost")
-    item = public_patch(data, CREATE_FIELDS)
-    errors = validate_furniture(item, creating=True)
-    if errors:
-        abort(400, description="; ".join(errors))
-    item["expectedDeliveryDate"] = _validated_delivery_date(data["expectedDeliveryDate"])
-    pickup_address = _validated_pickup_address(data["pickupAddress"])
-    private = {"pickupAddress": pickup_address, "postalCode": _validated_postal_code(data["postalCode"])}
+    draft = data.get("draft") is True
+    if draft:
+        require_fields(data, ["category"])
+        item = public_patch(data, CREATE_FIELDS)
+        errors = validate_furniture(item)
+        if errors:
+            abort(400, description="; ".join(errors))
+        if item.get("expectedDeliveryDate"):
+            try:
+                parse_delivery_date(item["expectedDeliveryDate"], today_sgt(), 0)
+            except ValueError as error:
+                abort(400, description=str(error))
+        private = _draft_private(data)
+        status = "draft"
+    else:
+        require_fields(data, [
+            "category", "condition", "location", "collection",
+            "expectedDeliveryDate", "pickupAddress", "postalCode",
+        ])
+        if data.get("deliveryCostAcknowledged") is not True:
+            abort(400, description="Please confirm you will cover the delivery cost")
+        item = public_patch(data, CREATE_FIELDS)
+        errors = validate_furniture(item, creating=True)
+        if errors:
+            abort(400, description="; ".join(errors))
+        item["expectedDeliveryDate"] = _validated_delivery_date(data["expectedDeliveryDate"])
+        pickup_address = _validated_pickup_address(data["pickupAddress"])
+        private = {"pickupAddress": pickup_address, "postalCode": _validated_postal_code(data["postalCode"])}
+        status = lifecycle.INITIAL_STATUS
 
     now = datetime.now(timezone.utc)
     item.update({
+        "title": item_header(item),
         "donorId": g.user["uid"],
-        "deliveryCostAcknowledged": True,
-        "status": lifecycle.INITIAL_STATUS,
-        "submittedAt": now,
+        "deliveryCostAcknowledged": data.get("deliveryCostAcknowledged") is True,
+        "status": status,
         "statusChangedAt": now,
         "createdAt": now,
         "updatedAt": now,
     })
+    if not draft:
+        item["submittedAt"] = now
 
     db = get_db()
     reference = db.collection(COLLECTION).document()
@@ -171,12 +195,13 @@ def create_furniture():
     batch.set(_private_ref(reference), private)
     batch.set(
         reference.collection(lifecycle.HISTORY).document(),
-        lifecycle.history_entry(None, lifecycle.INITIAL_STATUS, "create", g.user, now),
+        lifecycle.history_entry(None, status, "save_draft" if draft else "create", g.user, now),
     )
-    batch.set(
-        db.collection(lifecycle.OUTBOX).document(),
-        lifecycle.outbox_entry("submitted", reference.id, g.user["uid"], now),
-    )
+    if not draft:
+        batch.set(
+            db.collection(lifecycle.OUTBOX).document(),
+            lifecycle.outbox_entry("submitted", reference.id, g.user["uid"], now),
+        )
     batch.commit()
 
     created = {**item, "id": reference.id}
@@ -208,9 +233,12 @@ def get_furniture(item_id):
 @require_auth({"donor", "admin", "social_worker"})
 def update_furniture(item_id):
     body = request.get_json(force=True) or {}
-    # Field limits are checked in lifecycle.plan_edit, after ownership and status.
-    changes = public_patch(body, EDITABLE)
-    if "expectedDeliveryDate" in changes:
+    # Field limits, and which fields a submitted item may still change, are
+    # checked in lifecycle.plan_edit, after ownership and status.
+    changes = public_patch(body, CREATE_FIELDS | {"deliveryCostAcknowledged"})
+    if "deliveryCostAcknowledged" in changes and not isinstance(changes["deliveryCostAcknowledged"], bool):
+        abort(400, description="Delivery cost acknowledgement must be true or false")
+    if changes.get("expectedDeliveryDate"):
         changes["expectedDeliveryDate"] = _validated_delivery_date(changes["expectedDeliveryDate"])
     private_changes = {}
     if "pickupAddress" in body:
@@ -232,6 +260,10 @@ def run_action(item_id, action):
     payload = request.get_json(silent=True) or {}
     db = get_db()
     reference = db.collection(COLLECTION).document(item_id)
+    if action == "submit":
+        private = _read_private(reference)
+        if not private.get("pickupAddress") or not private.get("postalCode"):
+            abort(400, description="Missing required fields: pickupAddress, postalCode")
     item, changed = lifecycle.apply_action(db, reference, action, g.user, payload)
     if changed and lifecycle.waitlist(item):
         lifecycle.settle_waitlist(db, reference, item)
@@ -242,6 +274,25 @@ def run_action(item_id, action):
     if changed and action == "approve":
         notify_new_listing(result)
     return jsonify(result)
+
+
+@furniture_bp.delete("/<item_id>")
+@require_auth()
+def delete_draft(item_id):
+    """A donor deletes one of their own drafts. Submitted items are cancelled instead."""
+    db = get_db()
+    reference = db.collection(COLLECTION).document(item_id)
+    snapshot = reference.get()
+    item = _item(snapshot) if snapshot.exists else None
+    if not item or not lifecycle.is_owner(g.user, item):
+        abort(404)
+    if item.get("status") != "draft":
+        return jsonify({"error": "Only drafts can be deleted", "currentStatus": item.get("status")}), 409
+    _private_ref(reference).delete()
+    for entry in reference.collection(lifecycle.HISTORY).stream():
+        entry.reference.delete()
+    reference.delete()
+    return "", 204
 
 
 @furniture_bp.get("/admin/all")

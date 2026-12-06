@@ -24,7 +24,7 @@ from .access import (  # noqa: F401  (re-exported: tests and callers use rules.*
     ASSUMED as LIFT_ASSUMED, BORDERLINE_CM, DISMANTLES, OPENING_CLEARANCE_CM, lift_profile,
     opening_spare, raw_short,
 )
-from .scoring import category_key, need_for, normalise_condition
+from .scoring import CONDITIONS, category_key, item_for_case, need_for, normalise_condition, with_footprint
 from .matching_settings import SETTINGS as _S
 from .validation import NEEDS_REPAIR_KEY
 
@@ -81,7 +81,7 @@ def _cm(value):
     return f"{value:g} cm"
 
 
-APPLIANCES = {"fridge", "washing_machine"}
+APPLIANCES = {"fridge", "washing_machine", "standing_fan"}
 # Hard to carry up stairs.
 LARGE = {"bed", "sofa", "storage", "fridge", "washing_machine"}
 
@@ -108,11 +108,32 @@ def working(item, case, need, today):
     return admin("working", "Donor has not said whether it works. Admin to ask them to test it")
 
 
-# The donor form's stains / odour / mould / pests question, by category.
+# The old donor form's stains / odour / mould / pests Yes/No question, by
+# category. Today's form asks the condition ticks below of every item instead;
+# the question is still read on listings made before.
 CONDITION_RISK_QUESTION = {"bed": "stainsMouldBedbugs", "sofa": "stainsOdoursPests"}
 
-MINOR, REVIEW = "minor", "review"
+# MINOR: noted on the card. REVIEW: an admin signs it off before the item can be
+# requested. SOFT_REVIEW: REVIEW on soft furnishings (fabric that holds it),
+# MINOR on anything else (a stain on a fridge door wipes off).
+MINOR, REVIEW, SOFT_REVIEW = "minor", "review", "soft_review"
+SOFT_FURNISHINGS = {"bed", "sofa", "chair"}
+# Today's condition ticks (PRD EPIC 1, Annex A 5b), asked of every item, plus
+# NO_ISSUES for "None of the above".  key: (form label, short label, severity)
 CONDITION_ISSUES = {
+    "stains": ("Stains", "stains", SOFT_REVIEW),
+    "odours": ("Odours", "odours", SOFT_REVIEW),
+    "moulds": ("Moulds", "mould", REVIEW),
+    "scratches": ("Scratches", "scratches", MINOR),
+    "defects": ("Defects and damages", "defects or damage", MINOR),
+    "loose_parts": ("Loose or missing parts", "loose or missing parts", MINOR),
+    "unusual_noise": ("Unusual noise", "unusual noise", MINOR),
+    "rust": ("Rust", "rust", MINOR),
+    "pests": ("Pest issues (now or in the past: bedbugs, cockroaches, termites)", "pests", REVIEW),
+}
+NO_ISSUES = "none"
+# The old form's follow-up types (bed and sofa only), still read on older listings.
+LEGACY_CONDITION_ISSUES = {
     "small_stain": ("Small stain or mark (one spot, smaller than a palm)", "small stain or mark", MINOR),
     "fading": ("Fading or discolouration", "fading", MINOR),
     "light_odour": ("Light odour that airs out", "light odour", MINOR),
@@ -122,6 +143,14 @@ CONDITION_ISSUES = {
     "mould": ("Mould or mildew", "mould", REVIEW),
     "pests": ("Pests now or in the past (bedbugs, cockroaches, termites)", "pests", REVIEW),
 }
+ALL_CONDITION_ISSUES = {**LEGACY_CONDITION_ISSUES, **CONDITION_ISSUES}
+
+
+def issue_severity(issue, category):
+    severity = ALL_CONDITION_ISSUES[issue][2]
+    if severity == SOFT_REVIEW:
+        return REVIEW if category in SOFT_FURNISHINGS else MINOR
+    return severity
 PEST_TREATMENT = {"treated": "treated", "not_treated": "not treated", "not_sure": "treatment not confirmed"}
 ISSUE_TEXT_MAX = 300
 # The detail keys the follow-up questions are stored under.
@@ -134,8 +163,8 @@ RISK_WORDS = re.compile(
 # Which ticked types already account for a risk word in the donor's own text:
 # "slight smell" under a ticked "light odour" is the issue described, not a new one.
 RISK_WORD_TYPES = (
-    (re.compile(r"odou?rs?|smells?"), {"light_odour", "strong_odour"}),
-    (re.compile(r"mou?ld\w*|mildew"), {"mould"}),
+    (re.compile(r"odou?rs?|smells?"), {"light_odour", "strong_odour", "odours"}),
+    (re.compile(r"mou?ld\w*|mildew"), {"mould", "moulds"}),
     (re.compile(r"urine"), {"bodily_fluids"}),
     (re.compile(r".*"), {"pests"}),  # bedbugs, cockroaches, pests, lice, fleas, termites
 )
@@ -170,9 +199,13 @@ def reported_issue(item):
     details = _details(item)
     question = CONDITION_RISK_QUESTION.get(category_key(item))
     types = details.get(ISSUE_TYPES_KEY)
+    answer = asked(details, question) if question else ABSENT
+    if answer is ABSENT and isinstance(types, list) and types:
+        # Today's form: the ticks are the answer ("none" = None of the above).
+        answer = "Yes" if any(t != NO_ISSUES for t in types) else "No"
     return {
-        "answer": asked(details, question) if question else ABSENT,
-        "types": [t for t in types if t in CONDITION_ISSUES] if isinstance(types, list) else [],
+        "answer": answer,
+        "types": [t for t in types if t in ALL_CONDITION_ISSUES] if isinstance(types, list) else [],
         # Older listings described it in the general issues box or the condition note.
         "text": details.get(ISSUE_TEXT_KEY) or details.get("issues") or item.get("conditionNotes") or "",
         "treatment": details.get(TREATMENT_KEY),
@@ -182,7 +215,7 @@ def reported_issue(item):
 
 def issue_summary(report):
     """'small stain or mark: "on one cushion"' for cards and reasons."""
-    labels = ", ".join(CONDITION_ISSUES[t][1] for t in report["types"]) or "issue (type not given)"
+    labels = ", ".join(ALL_CONDITION_ISSUES[t][1] for t in report["types"]) or "issue (type not given)"
     text = f': "{report["text"]}"' if report["text"] else ""
     treatment = ""
     if "pests" in report["types"]:
@@ -204,8 +237,9 @@ def condition_review_issues(item):
     if report["answer"] == "Yes":
         if not report["types"]:
             issues.append("issue reported, type not given")
-        issues += [CONDITION_ISSUES[t][1] for t in report["types"] if CONDITION_ISSUES[t][2] == REVIEW]
-    notes = " . ".join(filter(None, [item.get("conditionNotes"), _details(item).get("issues"),
+        category = category_key(item)
+        issues += [ALL_CONDITION_ISSUES[t][1] for t in report["types"] if issue_severity(t, category) == REVIEW]
+    notes = " . ".join(filter(None, [item.get("conditionNotes"), item.get("description"), _details(item).get("issues"),
                                      _details(item).get(ISSUE_TEXT_KEY)]))
     unexplained = [w for w in risk_mentions(notes) if not _covered(w, report["types"])]
     if unexplained:
@@ -276,12 +310,14 @@ def condition(item, case, need, today):
     # No level at all is the size / photo rules' business, not a repair question.
     level, implies_repair = normalise_condition(stored) if stored else (None, False)
     repair = asked(_details(item), NEEDS_REPAIR_KEY)
-    if repair == "Yes" and level == "brand_new":
+    if repair == "Yes" and level == "like_new":
         return admin("condition",
-                     "Listed as brand new but the donor says it needs repair. Admin to ask the donor which is right")
+                     "Listed as like new but the donor says it needs repair. Admin to ask the donor which is right")
     if repair == "Yes" or implies_repair:
         return admin("condition", "Donor says it needs repair before use. Admin to check what is wrong")
-    if repair is ABSENT:
+    # Today's scale carries "Requires repair" itself; only older listings on the
+    # previous scale, with no separate repair answer, are unchecked.
+    if repair is ABSENT and stored not in CONDITIONS:
         return not_checked("condition", "needs repair")
     return None
 
@@ -338,6 +374,7 @@ def evaluate(item, case, today):
     stay in lifecycle.ineligible_reason: those items are not candidates at all.
     """
     need = need_for(item, case) or {}
+    item = item_for_case(item, case)
     checks = []
     for rule in RULES:
         result = rule(item, case, need, today)
@@ -350,6 +387,7 @@ def evaluate(item, case, today):
 def item_questions(item):
     """The admin questions about the item itself, whatever the case: what an
     admin can chase before any social worker even looks for it."""
+    item = with_footprint(item)
     checks = []
     for fn, need in ((condition_risk, {}), (working, {"mustWork": True}), (condition, {}), (photo, {})):
         result = fn(item, {}, need, None)
@@ -462,7 +500,8 @@ SUBTYPE_LABELS = {
     "washer": "washing machine", "front_load": "front-load washing machine",
     "top_load": "top-load washing machine", "dryer": "dryer", "washer_dryer": "washer-dryer",
     "wardrobe": "wardrobe", "cabinet": "cabinet", "bookshelf": "bookshelf",
-    "chest_of_drawers": "chest of drawers",
+    "chest_of_drawers": "chest of drawers", "cupboard": "cupboard", "sideboards": "sideboard",
+    "shelving_unit": "shelving unit",
 }
 
 
@@ -509,7 +548,20 @@ def subtype(item, case, need, today):
 
 
 COMPONENT_LABELS = {"frame": "frame", "mattress": "mattress", "chairs": "chairs"}
-BED_INCLUDED = {"Bed frame": {"frame": 1}, "Mattress": {"mattress": 1}, "Both": {"frame": 1, "mattress": 1}}
+BED_INCLUDED = {
+    # Today's bed item types (Annex A 2a).
+    "Bed frame only": {"frame": 1},
+    "Mattress only": {"mattress": 1},
+    "Bed frame and mattress": {"frame": 1, "mattress": 1},
+    # The old form's "What is included?" answers (details.included).
+    "Bed frame": {"frame": 1},
+    "Mattress": {"mattress": 1},
+    "Both": {"frame": 1, "mattress": 1},
+}
+_BED_INCLUDED_LOWER = {key.lower(): parts for key, parts in BED_INCLUDED.items()}
+# Table types that are a set with chairs (Annex A 7, Table: "If it is a dining set").
+DINING_SET = "dining set"
+NO_CHAIR_TABLES = {"study desk", "coffee table", "console tables", "side tables"}
 CHAIRS_INCLUDED = {"None": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6 or more": 6}
 
 
@@ -517,8 +569,17 @@ def offered_parts(item):
     """What the listing includes, as {part: count}, or None when not stated."""
     details = _details(item)
     if category_key(item) == "bed":
-        return BED_INCLUDED.get(details.get("included"))
+        answer = details.get("included") or item.get("subcategory") or ""
+        return _BED_INCLUDED_LOWER.get(str(answer).strip().lower())
     if category_key(item) == "table":
+        comes = details.get("comesWithChairs")
+        if comes == "No":
+            return {"chairs": 0}
+        if comes == "Yes":
+            count = _parse_number(details.get("chairsCount"))
+            return {"chairs": int(count)} if count is not None else None
+        if "chairsIncluded" not in details and (item.get("subcategory") or "").strip().lower() in NO_CHAIR_TABLES:
+            return {"chairs": 0}  # a study desk or coffee table: no chairs
         answer = details.get("chairsIncluded")
         if answer in CHAIRS_INCLUDED:
             return {"chairs": CHAIRS_INCLUDED[answer]}
