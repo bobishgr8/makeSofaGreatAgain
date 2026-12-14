@@ -842,7 +842,7 @@ class FurnitureApiTests(unittest.TestCase):
         item, _ = self.matched()  # queues "submitted", "approve" and "accept_match" for the donor
         sent = []
 
-        def flaky(phone, text):
+        def flaky(phone, text, image=None):  # match messages carry the item photo
             sent.append((phone, text))
             return len(sent) != 1  # the first send fails and is retried
 
