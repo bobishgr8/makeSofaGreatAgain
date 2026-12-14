@@ -7,6 +7,7 @@ const {
   default: makeWASocket,
   useMultiFileAuthState,
   DisconnectReason,
+  fetchLatestBaileysVersion,
   getContentType,
   normalizeMessageContent,
 } = require("@whiskeysockets/baileys");
@@ -147,13 +148,48 @@ async function whois(phone) {
 let sock = null;
 let connected = false; // true only while WhatsApp reports the connection open
 
+// WhatsApp refuses clients reporting an old web version (close code 405).
+// The version built into Baileys goes stale, so ask for the current one on
+// every (re)connect and fall back to the built-in one if that fails.
+async function whatsappVersion() {
+  try {
+    const { version } = await fetchLatestBaileysVersion();
+    return version;
+  } catch (err) {
+    console.error("Could not fetch the current WhatsApp version; using the built-in one.", err.message);
+    return undefined;
+  }
+}
+
+// Wait longer after each failed attempt (2 s, 4 s, … up to 5 min) so a
+// connection that keeps failing never hammers WhatsApp. Reset once open.
+const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
+let retryDelayMs = 0;
+let reconnectTimer = null;
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  retryDelayMs = Math.min(retryDelayMs ? retryDelayMs * 2 : 2000, MAX_RETRY_DELAY_MS);
+  console.log(`Reconnecting in ${retryDelayMs / 1000} s.`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    startSocket().catch((err) => {
+      console.error("Reconnect failed:", err.message);
+      scheduleReconnect();
+    });
+  }, retryDelayMs);
+}
+
 async function startSocket() {
   const { state, saveCreds } = await useMultiFileAuthState("auth_state");
+  const version = await whatsappVersion();
+  if (version) console.log(`Connecting as WhatsApp ${version.join(".")}.`);
 
   sock = makeWASocket({
     auth: state,
     logger,
     printQRInTerminal: false,
+    ...(version ? { version } : {}),
   });
 
   sock.ev.on("creds.update", saveCreds);
@@ -174,12 +210,13 @@ async function startSocket() {
       console.log("Connection closed.", { statusCode, shouldReconnect });
 
       if (shouldReconnect) {
-        startSocket();
+        scheduleReconnect();
       } else {
         console.error("Logged out. Delete auth_state/ and restart to re-link.");
       }
     } else if (connection === "open") {
       connected = true;
+      retryDelayMs = 0;
       console.log("WhatsApp connection open.");
     }
   });

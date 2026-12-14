@@ -31,3 +31,9 @@
 - Cause: the 2026-10-11 merge `7e4a565` kept one side's callers (`donors.py`, `whatsapp.py`, `AdminDashboard.tsx`, the old reservation card in `MatchList.tsx`) but the other side's definitions (`validation.py`, `config.py`, `FurnitureDTO.ts`, `MatchCard.tsx`). Server-side donation-form validation was silently dropped with it.
 - Fix: restored `validate_furniture` / `validate_donor_profile` (blank values now count as "not given", since admins can switch form fields off) and `CATEGORY_LABELS` from `897aed6`; create validates in the route, edit validates in `lifecycle.plan_edit` after the ownership/status checks; restored the admin filter declarations; removed the dead "My reservations" tab (it filtered on statuses that no longer exist).
 - Check after any merge: `python -m unittest discover -s backend/tests` and `cd frontend && npm run build` must both pass. Neither is run automatically.
+
+## 2026-12-05: WhatsApp bot offline since 2026-12-01 (close code 405)
+- Symptom: bot `/health` said `connected: false`; the VM log repeated `Connection closed. { statusCode: 405, shouldReconnect: true }` about 56,000 times in two days; 56 outbox messages ended `failed` after 5 attempts.
+- Cause: WhatsApp refuses clients that report an old web version, and the version built into Baileys 6.7.24 (the last 6.x) had gone stale. The bot also reconnected instantly on every close, so the refusals turned into a tight loop.
+- Fix: `whatsapp-bot/index.js` now asks `fetchLatestBaileysVersion()` for the current version on every connect (logs `Connecting as WhatsApp …`) and waits 2 s, 4 s, … up to 5 min between reconnects. The existing session reconnected without a new QR scan.
+- Watch for: Baileys 7 is the maintained line; if 405s return even with the fetched version, upgrade (breaking changes). When copying files to the VM, check the `gcloud compute scp` step succeeded before installing from `/tmp`: a stale `/tmp/index.js` from an earlier copy got installed once.
