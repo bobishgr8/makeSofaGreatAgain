@@ -265,8 +265,9 @@ export default function FurnitureForm() {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (!files.length) return;
-    const invalid = files.find((file) => !file.type.startsWith("image/") || file.size > 10 * 1024 * 1024);
-    if (invalid) return setError("Each photo must be an image smaller than 10 MB.");
+    // Any size is fine: prepareForUpload shrinks each photo to 1600 px before upload.
+    const invalid = files.find((file) => !file.type.startsWith("image/"));
+    if (invalid) return setError("Each photo must be an image.");
     setPhotos((current) => {
       // A named slot holds one photo (a new one replaces it); "Additional" holds several.
       const replaced = slot === "additional" ? current : current.filter((photo) => photo.slot !== slot);
@@ -875,8 +876,8 @@ export default function FurnitureForm() {
               <p className="form-kicker">Photos</p>
               <h2>Upload photos of the item</h2>
               <p className="field-hint">
-                At least {MIN_PHOTOS} and up to {MAX_PHOTOS} photos, 10 MB each. You have {photos.length}. The first
-                photo is shown on the item card.
+                At least {MIN_PHOTOS} and up to {MAX_PHOTOS} photos. You have {photos.length}. The{" "}
+                {slots[0]?.label.toLowerCase() ?? "first"} photo is shown on the item card.
               </p>
               <div className="photo-slots">
                 {slots.map((slot) => {
