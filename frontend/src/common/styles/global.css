@@ -286,6 +286,60 @@ textarea {
   font-size: 12px;
 }
 
+/* A card that links to its item (What's available, PRD EPIC 10b). */
+.furniture-card-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.furniture-card-footer {
+  margin-top: 16px;
+}
+
+/* Filters above a public list (What's available, Wishlist). */
+.list-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 240px));
+  gap: 22px;
+  margin-bottom: 32px;
+}
+
+/* "Unable to find what you are looking for?" (PRD EPIC 10b). Cream, no orange:
+   the orange budget is spent on the button. */
+.list-sticky-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 44px;
+  padding: 14px 22px;
+  background: var(--cream-white);
+  border-top: 1px solid var(--cream-deep);
+}
+
+.list-sticky-bar p {
+  margin: 0;
+  color: var(--ink-body);
+  font-weight: 600;
+}
+
+/* A wishlist request opened with "View request" (PRD EPIC 10c). */
+.wish-request {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-bottom: 16px;
+}
+
+.wish-request p {
+  margin: 0;
+}
+
 /* ---------- Furniture details page ---------- */
 
 .furniture-details-page {

@@ -110,6 +110,34 @@
   flex-wrap: wrap;
 }
 
+/* The WhatsApp way in (PRD EPIC 10a). */
+.whatsapp-entry {
+  display: grid;
+  gap: 16px;
+}
+
+.whatsapp-entry-new {
+  padding: 18px 22px;
+  background: var(--cream-white);
+  border: 1px solid var(--cream-deep);
+  border-radius: 20px;
+}
+
+.whatsapp-entry-new p,
+.whatsapp-entry-note {
+  margin: 0 0 12px;
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+
+.whatsapp-entry-note {
+  margin: 0;
+}
+
+.landing-cta-final .whatsapp-entry {
+  justify-items: center;
+}
+
 .landing-hero-photo {
   position: relative;
   width: 100%;

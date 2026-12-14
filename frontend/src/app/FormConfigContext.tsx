@@ -85,6 +85,7 @@ type ServerFormConfig = {
   formFields?: Partial<FormConfig>;
   logisticsEstimates?: LogisticsEstimate[];
   helpWhatsapp?: string;
+  botWhatsapp?: string;
   conditionIssues?: ConditionIssueOption[];
   conditionIssueTextMax?: number;
   conditionOptions?: ConditionOption[];
@@ -105,6 +106,8 @@ type FormConfigContextValue = {
   logisticsEstimates: LogisticsEstimate[];
   // The team's WhatsApp number for the Help page; "" when not configured.
   helpWhatsapp: string;
+  // The bot's number for the landing page's WhatsApp buttons (PRD EPIC 10a).
+  botWhatsapp: string;
   conditionIssues: ConditionIssueOption[];
   conditionIssueTextMax: number;
   conditionOptions: ConditionOption[];
@@ -127,6 +130,7 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
   );
   const [logisticsEstimates, setLogisticsEstimates] = useState<LogisticsEstimate[]>([]);
   const [helpWhatsapp, setHelpWhatsapp] = useState("");
+  const [botWhatsapp, setBotWhatsapp] = useState("");
   const [conditionIssues, setConditionIssues] = useState<ConditionIssueOption[]>([]);
   const [conditionIssueTextMax, setConditionIssueTextMax] = useState(300);
   // The built-in copy until the server's arrives (common/donationSpec.ts).
@@ -141,6 +145,7 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
       .then((data) => {
         if (!mounted) return;
         if (data.helpWhatsapp) setHelpWhatsapp(data.helpWhatsapp);
+        if (data.botWhatsapp) setBotWhatsapp(data.botWhatsapp);
         if (data.conditionIssues) setConditionIssues(data.conditionIssues);
         if (data.conditionIssueTextMax) setConditionIssueTextMax(data.conditionIssueTextMax);
         if (data.conditionOptions?.length) setConditionOptions(data.conditionOptions);
@@ -196,6 +201,7 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
         initialDraft,
         logisticsEstimates,
         helpWhatsapp,
+        botWhatsapp,
         conditionIssues,
         conditionIssueTextMax,
         conditionOptions,

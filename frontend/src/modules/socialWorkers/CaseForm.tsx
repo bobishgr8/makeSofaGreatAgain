@@ -10,7 +10,7 @@ import FormField from "../../common/components/FormField";
 
 // What a need can ask of an item. Mirrors backend/app/cases.py; the matcher
 // (backend/app/rules.py) checks each one.
-const SUBTYPES: Record<string, Array<[string, string]>> = {
+export const SUBTYPES: Record<string, Array<[string, string]>> = {
   washing_machine: [
     ["either", "Any washer or dryer"],
     ["washer", "Washing machine (any)"],

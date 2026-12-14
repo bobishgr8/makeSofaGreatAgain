@@ -10,8 +10,10 @@ import logo from "../assets/logo.png";
 // is on the Your donations page). Routes still check roles themselves; this
 // only decides what is shown.
 const NAV: Record<Role | "guest" | "signedIn", Array<[string, string]>> = {
-  guest: [["/furniture", "Furniture"], ["/wishlist", "Wishlist"], ["/donate", "Donate"], ["/help", "Help"]],
-  signedIn: [["/furniture", "Furniture"], ["/wishlist", "Wishlist"], ["/help", "Help"]],
+  // PRD EPIC 10a: before login, no Donate button (the landing page's WhatsApp
+  // buttons are the way in).
+  guest: [["/furniture", "What's Available"], ["/wishlist", "Wishlist"], ["/help", "Help"]],
+  signedIn: [["/furniture", "What's Available"], ["/wishlist", "Wishlist"], ["/help", "Help"]],
   donor: [
     ["/donor", "Your donations"],
     ["/wishlist", "Wishlist"],

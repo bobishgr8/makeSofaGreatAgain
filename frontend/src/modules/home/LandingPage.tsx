@@ -6,6 +6,8 @@ import LoadingSpinner from "../../common/components/LoadingSpinner";
 import { api } from "../../common/api";
 import { useFormConfig } from "../../app/FormConfigContext";
 import type { WishlistItem } from "../../common/dto/WishlistItemDTO";
+import WhatsAppEntry from "./WhatsAppEntry";
+import WishCard from "./WishCard";
 import "./LandingPage.css";
 
 // How many wishlist items to preview here — the full list lives on /wishlist.
@@ -121,14 +123,7 @@ export default function LandingPage() {
               going.
             </p>
 
-            <div className="landing-hero-actions">
-              <Link className="button" to="/furniture/new">
-                Donate furniture
-              </Link>
-              <Link className="button secondary" to="/wishlist">
-                See what's needed
-              </Link>
-            </div>
+            <WhatsAppEntry />
           </div>
 
           <div className="landing-hero-photo">
@@ -208,38 +203,11 @@ export default function LandingPage() {
           ) : (
             <div className="landing-listings-grid">
               {wishlist.slice(0, WISHLIST_PREVIEW_COUNT).map((item, index) => (
-                <Card
+                <WishCard
                   key={`${item.category}-${item.neighbourhood}-${index}`}
-                  className="landing-listing-card"
-                >
-                  <div className="landing-listing-photo" />
-
-                  <div className="landing-listing-heading">
-                    <h3>{categoryLabels[item.category] ?? item.category}</h3>
-
-                    {item.priority !== "standard" && (
-                      <span
-                        className={`pill ${
-                          item.priority === "urgent" ? "pill-danger" : "pill-warning"
-                        }`}
-                      >
-                        {item.priority}
-                      </span>
-                    )}
-                  </div>
-
-                  {item.summary && (
-                    <p className="landing-listing-condition">{item.summary}</p>
-                  )}
-
-                  <div className="landing-listing-meta">
-                    <span>
-                      {item.neighbourhood
-                        ? `Needed in ${item.neighbourhood}`
-                        : "Neighbourhood not specified"}
-                    </span>
-                  </div>
-                </Card>
+                  item={item}
+                  categoryLabels={categoryLabels}
+                />
               ))}
             </div>
           )}
@@ -318,14 +286,7 @@ export default function LandingPage() {
               takes about five minutes to get it in front of a family who
               needs it.
             </p>
-            <div className="landing-hero-actions">
-              <Link className="button" to="/furniture/new">
-                Donate furniture
-              </Link>
-              <Link className="button secondary" to="/wishlist">
-                See what's needed
-              </Link>
-            </div>
+            <WhatsAppEntry />
           </div>
         </div>
       </section>
@@ -345,8 +306,9 @@ export default function LandingPage() {
             <div className="landing-footer-cols">
               <div className="landing-footer-col">
                 <h5>Platform</h5>
-                <Link to="/furniture/new">Donate furniture</Link>
-                <Link to="/wishlist">See what's needed</Link>
+                <Link to="/furniture">What's available</Link>
+                <Link to="/wishlist">Wishlist</Link>
+                <Link to="/help">Help</Link>
                 <a href="#about">About us</a>
               </div>
             </div>

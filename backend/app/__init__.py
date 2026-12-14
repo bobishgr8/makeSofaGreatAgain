@@ -35,6 +35,8 @@ def create_app(test_config=None):
         INTERNAL_SCHEDULER_TOKEN=_secret("INTERNAL_SCHEDULER_TOKEN"),
         # WhatsApp number (digits, international format) for the Help page (EPIC 13).
         HELP_WHATSAPP=os.getenv("HELP_WHATSAPP"),
+        # The bot's WhatsApp number (digits) for the pre-login buttons (PRD EPIC 10a).
+        BOT_WHATSAPP=os.getenv("BOT_WHATSAPP"),
         # Optional shared password for the whole site (site_lock.py).
         SITE_PASSWORD=_secret("SITE_PASSWORD"),
     )

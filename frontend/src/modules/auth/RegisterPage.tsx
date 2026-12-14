@@ -1,7 +1,7 @@
 import { SubmitEventHandler, useState } from "react";
 import {createUserWithEmailAndPassword, signInWithPopup, signInAnonymously, updateProfile, User,} from "firebase/auth";
 import { serverTimestamp } from "firebase/firestore";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import {auth, db, googleProvider,} from "../../common/firebase";
 import { afterLogin } from "../../app/roleHome";
@@ -14,6 +14,9 @@ type UserRole = "donor" | "social_worker";
 export default function RegisterPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  // The landing page's "I'm new here" links preselect the account type (PRD EPIC 10a).
+  const [searchParams] = useSearchParams();
+  const initialRole: UserRole = searchParams.get("role") === "social_worker" ? "social_worker" : "donor";
   // Set by ProtectedRoute when it bounced an unauthenticated visitor here
   // (e.g. someone following the WhatsApp bot's donation-form link), or
   // forwarded along from LoginPage's "Create account" link.
@@ -214,7 +217,7 @@ export default function RegisterPage() {
           </FormField>
 
           <FormField label="Account type">
-            <select name="role" required>
+            <select name="role" required defaultValue={initialRole}>
               <option value="donor">
                 Furniture donor
               </option>

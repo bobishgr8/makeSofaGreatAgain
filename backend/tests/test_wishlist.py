@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
@@ -73,6 +73,24 @@ class BuildWishlistTests(unittest.TestCase):
         cases = [make_case(needs=[{"category": "chair"}]) for _ in range(100)]
         items = build_wishlist(cases)
         self.assertEqual(len(items), 60)
+
+    def test_urgent_when_needed_within_seven_days(self):
+        today = date(2026, 12, 15)
+        cases = [
+            make_case(delivery={"deliverBy": "2026-12-22"}),  # 7 days away
+            make_case(delivery={"deliverBy": "2026-12-23"}),  # 8 days away
+            make_case(delivery={"deliverBy": "2026-12-01"}),  # already passed
+            make_case(priority="urgent"),  # no date: not urgent by the PRD rule
+        ]
+        urgent = {item["neededBy"]: item["urgent"] for item in build_wishlist(cases, today=today)}
+        self.assertEqual(urgent, {"2026-12-22": True, "2026-12-23": False, "2026-12-01": True, None: False})
+
+    def test_carries_the_item_type_unless_any_will_do(self):
+        items = build_wishlist([
+            make_case(needs=[{"category": "fridge", "subtype": "two_door"}]),
+            make_case(needs=[{"category": "sofa", "subtype": "either"}]),
+        ])
+        self.assertEqual(sorted(str(item["subtype"]) for item in items), ["None", "two_door"])
 
 
 if __name__ == "__main__":

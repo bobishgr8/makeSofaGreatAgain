@@ -47,7 +47,7 @@ gcloud projects add-iam-policy-binding refurbish-cb71d --member serviceAccount:7
 **4. Deploy the API** (builds `backend/Dockerfile` in the cloud; no Docker needed locally):
 
 ```
-gcloud run deploy refurbish-api --source backend --region asia-southeast1 --allow-unauthenticated --project refurbish-cb71d --set-env-vars "FIREBASE_PROJECT_ID=refurbish-cb71d,WEB_ORIGIN=https://refurbish-cb71d.web.app,HELP_WHATSAPP=<team number digits>" --set-secrets "SITE_PASSWORD=site-password:latest,INTERNAL_SCHEDULER_TOKEN=scheduler-token:latest,WHATSAPP_BOT_SECRET=whatsapp-bot-secret:latest"
+gcloud run deploy refurbish-api --source backend --region asia-southeast1 --allow-unauthenticated --project refurbish-cb71d --set-env-vars "FIREBASE_PROJECT_ID=refurbish-cb71d,WEB_ORIGIN=https://refurbish-cb71d.web.app,HELP_WHATSAPP=<team number digits>,BOT_WHATSAPP=<bot number digits>" --set-secrets "SITE_PASSWORD=site-password:latest,INTERNAL_SCHEDULER_TOKEN=scheduler-token:latest,WHATSAPP_BOT_SECRET=whatsapp-bot-secret:latest"
 ```
 
 `--allow-unauthenticated` is needed for Firebase Hosting to forward requests; the site password

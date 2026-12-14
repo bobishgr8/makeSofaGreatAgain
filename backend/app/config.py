@@ -167,6 +167,8 @@ def get_config():
         ],
         # The team's WhatsApp number for the Help page, digits only (HELP_WHATSAPP).
         "helpWhatsapp": "".join(ch for ch in (current_app.config.get("HELP_WHATSAPP") or "") if ch.isdigit()),
+        # The bot's number for the landing page's WhatsApp buttons (BOT_WHATSAPP).
+        "botWhatsapp": "".join(ch for ch in (current_app.config.get("BOT_WHATSAPP") or "") if ch.isdigit()),
     })
 
 
