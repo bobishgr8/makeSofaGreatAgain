@@ -322,3 +322,246 @@
     width: 42px;
   }
 }
+
+/* ---------- PRD EPIC 1: eight steps, sticky actions, live preview ---------- */
+
+.step-tabs {
+  margin-bottom: 24px;
+}
+
+.step-bar {
+  height: 4px;
+  background: var(--cream-deep);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.step-bar i {
+  display: block;
+  height: 100%;
+  background: var(--orange);
+  transition: width 0.2s;
+}
+
+.step-tabs ol {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+
+.step-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--cream-deep);
+  background: var(--cream-white);
+  border-radius: var(--radius-pill);
+  padding: 6px 12px 6px 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.step-tabs button.current {
+  border-color: var(--orange);
+  color: var(--ink-body);
+  font-weight: 700;
+}
+
+.step-mark {
+  display: inline-grid;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--cream-deep);
+  font-size: 10px;
+}
+
+.step-tabs button.done .step-mark {
+  background: var(--orange);
+  color: var(--cream-white);
+}
+
+.donation-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 28px;
+  align-items: start;
+}
+
+.live-preview {
+  position: sticky;
+  top: 90px;
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+  background: var(--cream-white);
+  border: 1px solid var(--cream-deep);
+  border-radius: var(--radius-card);
+  padding: 18px;
+}
+
+.form-grid.four {
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 20px;
+}
+
+.photo-slots {
+  display: grid;
+  gap: 18px;
+}
+
+.photo-slot > strong {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-bottom: 8px;
+}
+
+.condition-footnote {
+  font-size: 12px;
+  color: var(--ink-muted);
+  border-top: 1px solid var(--cream-deep);
+  padding-top: 14px;
+  margin-top: 24px;
+}
+
+.others-note ul {
+  margin: 8px 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.form-notice {
+  color: var(--green, #2f6b3a);
+  font-size: 13px;
+}
+
+.step-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Submit / Save draft (and See preview on a phone), always in reach. */
+.form-sticky-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+  padding: 12px 16px;
+  background: var(--cream-white);
+  border-top: 1px solid var(--cream-deep);
+  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.06);
+}
+
+.form-sticky-bar .see-preview {
+  display: none;
+}
+
+.furniture-preview h2 {
+  font: 600 22px "Petrona", serif;
+  margin: 12px 0 4px;
+}
+
+.furniture-preview-photo {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--cream-card);
+}
+
+.furniture-preview-photo.empty {
+  display: grid;
+  place-content: center;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.furniture-preview-sub {
+  color: var(--ink-muted);
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+.furniture-preview-status {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 14px;
+  font-size: 13px;
+}
+
+.furniture-preview-status div {
+  display: flex;
+  gap: 8px;
+}
+
+.furniture-preview-status dt {
+  font-weight: 700;
+}
+
+.furniture-preview-status dd {
+  margin: 0;
+}
+
+.annex-details {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.annex-details th,
+.annex-details td {
+  text-align: left;
+  vertical-align: top;
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--cream-deep);
+}
+
+.annex-details th {
+  width: 42%;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.preview-only {
+  max-width: 640px;
+}
+
+@media (max-width: 1100px) {
+  .donation-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .live-preview {
+    display: none;
+  }
+
+  .form-sticky-bar .see-preview {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 600px) {
+  .form-grid.four {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .form-sticky-bar {
+    justify-content: stretch;
+  }
+
+  .form-sticky-bar .button {
+    flex: 1;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}

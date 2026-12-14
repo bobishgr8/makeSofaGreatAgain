@@ -52,16 +52,19 @@ function WaitlistCard({ item, onChanged }: { item: FurnitureView; onChanged: () 
       </span>
       <h3>{item.title}</h3>
       {error && <p className="error-text">{error}</p>}
-      {item.allowedActions.includes("leave_waitlist") && (
-        <Button
-          type="button"
-          className="secondary"
-          disabled={pending}
-          onClick={() => void run("leave_waitlist")}
-        >
-          {pending ? "Leaving..." : "Leave waitlist"}
-        </Button>
-      )}
+      {item.allowedActions.includes("leave_waitlist") &&
+        // One button per case queued (a worker may queue several families).
+        (item.waitlistCaseIds?.length ? item.waitlistCaseIds : [undefined]).map((caseId, index, all) => (
+          <Button
+            key={caseId ?? "all"}
+            type="button"
+            className="secondary"
+            disabled={pending}
+            onClick={() => void run("leave_waitlist", caseId ? { caseId } : undefined)}
+          >
+            {pending ? "Leaving..." : all.length > 1 ? `Leave waitlist (case ${index + 1})` : "Leave waitlist"}
+          </Button>
+        ))}
     </Card>
   );
 }

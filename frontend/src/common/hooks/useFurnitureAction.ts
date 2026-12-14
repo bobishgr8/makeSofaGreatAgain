@@ -17,7 +17,14 @@ export function useFurnitureAction(
 
   async function run(
     action: FurnitureAction,
-    body: { reason?: string; caseId?: string } & Partial<LogisticsRequest> = {},
+    body: {
+      reason?: string;
+      caseId?: string;
+      // A Needs review match: the social worker has checked the open questions.
+      reviewConfirmed?: boolean;
+      // Admin approval: does the photo show the item type listed?
+      photoMatchesCategory?: boolean;
+    } & Partial<LogisticsRequest> = {},
   ): Promise<string | null> {
     if (inFlight.current) return null;
     inFlight.current = true;
@@ -37,7 +44,11 @@ export function useFurnitureAction(
     } catch (caught) {
       let message = caught instanceof Error ? caught.message : "Something went wrong.";
       if (caught instanceof ApiError && caught.status === 409) {
-        message = "This item was updated elsewhere. Showing the latest version.";
+        // A stale screen gets the generic line; other conflicts ("Needs review
+        // first", "Already requested by another worker") keep the server's words.
+        if (/updated elsewhere/i.test(message)) {
+          message = "This item was updated elsewhere. Showing the latest version.";
+        }
         try {
           onDone(await api<FurnitureView>(`/api/furniture/${item.id}`));
         } catch {

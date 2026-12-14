@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import Button from "../../common/components/Button";
@@ -8,6 +8,8 @@ import type { Case } from "../../common/dto/CaseDTO";
 import {
   providerLabel,
   STAGE_LABELS,
+  type EndedMatch,
+  type EndedMatchEntry,
   type FurnitureAction,
   type FurnitureView,
 } from "../../common/dto/FurnitureDTO";
@@ -35,7 +37,16 @@ export default function YourMatches({
   cases: Case[];
   onChanged: () => void;
 }) {
-  if (!matches.length) return null;
+  const [ended, setEnded] = useState<EndedMatchEntry[]>([]);
+
+  // Reloaded with the matches, so a match that just ended shows up here.
+  useEffect(() => {
+    api<EndedMatchEntry[]>("/api/matches/ended")
+      .then(setEnded)
+      .catch(() => setEnded([]));
+  }, [matches]);
+
+  if (!matches.length && !ended.length) return null;
 
   return (
     <section>
@@ -61,8 +72,71 @@ export default function YourMatches({
             onChanged={onChanged}
           />
         ))}
+
+        {ended.map((entry) => (
+          <EndedRow
+            key={entry.furniture.id}
+            entry={entry}
+            cases={cases}
+          />
+        ))}
       </div>
     </section>
+  );
+}
+
+function endedLabel(ended: EndedMatch) {
+  switch (ended.kind) {
+    case "cancel_donation":
+      return "Cancelled by donor";
+    case "rematch":
+      return "Donor chose another match";
+    case "lapse_match":
+      return "Lapsed: the donor did not connect in time";
+    case "cancel_delivery":
+      return "Delivery cancelled";
+    case "release_match":
+      return ended.by === "admin" ? "Released by an admin" : "Released";
+    default:
+      return "Cancelled";
+  }
+}
+
+// A match of this social worker's that ended recently: shown for 30 days.
+function EndedRow({ entry, cases }: { entry: EndedMatchEntry; cases: Case[] }) {
+  const latest = entry.ended[0];
+  const endedCase = cases.find((caseItem) => caseItem.id === latest.caseId);
+  const open = endedCase && endedCase.status === "open";
+
+  return (
+    <Card className="case-card">
+      <div className="case-card-header">
+        <div>
+          <span className="muted-text">
+            {endedCase
+              ? `For ${endedCase.reference ?? endedCase.household?.summary ?? "your case"}`
+              : "Ended match"}
+          </span>
+          <h3>{entry.furniture.title}</h3>
+        </div>
+        <span className="pill pill-danger">Cancelled</span>
+      </div>
+
+      <p>
+        <strong>{endedLabel(latest)}</strong>
+        <span className="muted-text"> · {formatDate(latest.at)}</span>
+      </p>
+
+      {latest.reason && <p className="muted-text">Reason: {latest.reason}</p>}
+
+      {open && (
+        <div className="actions">
+          <Link className="button" to={`/matches?case=${endedCase.id}`}>
+            Find another match
+          </Link>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -206,6 +280,36 @@ function MatchRow({
             onChange={(event) => setReason(event.target.value)}
           />
         </label>
+      )}
+
+      {item.swapRequest && (
+        <div className="notice">
+          <strong>A more urgent case has asked for this item.</strong>
+          <p className="muted-text">
+            {item.swapRequest.organisation ?? "Another social worker"} has a
+            {item.swapRequest.priority ? ` ${item.swapRequest.priority}` : ""} case
+            that needs it, and nothing else suitable is available for them. If
+            you hand it over, your case goes first on the waitlist. Please
+            answer within 3 days.
+          </p>
+          <div className="actions">
+            {can("accept_swap") && (
+              <Button type="button" disabled={pending} onClick={() => run("accept_swap")}>
+                Hand it over
+              </Button>
+            )}
+            {can("decline_swap") && (
+              <Button
+                type="button"
+                className="secondary"
+                disabled={pending}
+                onClick={() => run("decline_swap")}
+              >
+                Keep it
+              </Button>
+            )}
+          </div>
+        </div>
       )}
 
       {error && <p className="error-text">{error}</p>}

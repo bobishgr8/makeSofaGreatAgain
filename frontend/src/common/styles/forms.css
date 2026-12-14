@@ -49,3 +49,72 @@
     grid-template-columns: 1fr;
   }
 }
+
+.field-hint {
+  color: var(--ink-muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+
+/* MultiSelectDropdown: a dropdown of tick boxes (common/components). */
+.multi-select {
+  position: relative;
+}
+
+.multi-select-button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--cream-deep);
+  background: var(--cream-white);
+  border-radius: 8px;
+  padding: 12px;
+  color: var(--ink-body);
+  font: inherit;
+  font-weight: 400;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.multi-select-button.empty {
+  color: var(--ink-muted);
+}
+
+.multi-select-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin-top: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--cream-white);
+  border: 1px solid var(--cream-deep);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+}
+
+.multi-select-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 6px;
+  color: var(--ink-body);
+  font-weight: 400;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.multi-select-option:hover {
+  background: var(--cream-deep);
+}
+
+.multi-select-option input {
+  width: auto;
+}

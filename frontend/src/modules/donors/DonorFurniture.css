@@ -287,7 +287,7 @@
 
 .stage-counters {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 40px;
 }
@@ -297,6 +297,18 @@
   border: 1px solid var(--cream-deep);
   border-radius: 12px;
   padding: 14px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-counter:hover,
+.stage-counter.active {
+  border-color: var(--orange);
+}
+
+.stage-counter.active {
+  background: var(--cream-card);
 }
 
 .stage-counter strong {
@@ -355,7 +367,7 @@
 
 @media (max-width: 760px) {
   .stage-counters {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .donation-row {
@@ -376,4 +388,72 @@
   .donor-item-form .form-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* PRD EPIC 2: deliver-by hints, pagination, relist, draft actions. */
+.due-hint {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: var(--radius-pill);
+  padding: 3px 9px;
+}
+
+.due-hint.soon {
+  background: var(--cream-card);
+  color: var(--orange-shade-deep);
+}
+
+.due-hint.overdue {
+  background: var(--orange-shade-deep);
+  color: var(--cream-white);
+}
+
+.pagination {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 20px;
+}
+
+.pagination button {
+  border: 1px solid var(--cream-deep);
+  background: var(--cream-white);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.pagination button.current {
+  border-color: var(--orange);
+  font-weight: 700;
+}
+
+.pagination button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.relist-card {
+  background: var(--cream-white);
+  border: 1px solid var(--cream-deep);
+  border-radius: var(--radius-card);
+  padding: 18px;
+  margin: 16px 0;
+  display: grid;
+  gap: 12px;
+}
+
+.relist-card h2 {
+  margin: 0;
+  font: 600 20px "Petrona", serif;
+}
+
+.confirm-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
 }

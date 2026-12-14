@@ -14,19 +14,17 @@ import {
   defaultNeighbourhoods,
   type CategoryLabels,
 } from "../common/config";
+import { CONDITION_OPTIONS } from "../common/donationSpec";
 
-// The pick-up address and expected delivery date drive the donation's lifecycle
-// (status page, expiry), and the PRD requires the postal code, the item's
-// details and the delivery-cost acknowledgement, so admins can't hide them.
-type AlwaysShownField =
-  | "pickupAddress"
-  | "postalCode"
-  | "expectedDeliveryDate"
-  | "brand"
-  | "modelNumber"
-  | "details"
-  | "deliveryCostAcknowledged";
-type FormFieldKey = Exclude<keyof Draft, AlwaysShownField> | "photos";
+// The donor form fields an admin can show or hide (backend/app/config.py
+// FORM_FIELD_KEYS). Every Annex A question (PRD EPIC 1) is always shown; these
+// are the extras the matcher uses, kept switchable as before.
+type FormFieldKey =
+  | "category" | "subcategory" | "title" | "condition" | "conditionNotes" | "quantity"
+  | "widthCm" | "depthCm" | "heightCm" | "neighbourhood" | "floor" | "hasLift" | "fitsInLift"
+  | "disassembly" | "delivery" | "deadlineType" | "collectionDeadline" | "availability"
+  | "contactName" | "whatsapp" | "safeToUse" | "offeredFree" | "petHousehold"
+  | "smokingHousehold" | "contactConsent" | "photos";
 
 export type FormConfig = Record<FormFieldKey, boolean>;
 
@@ -66,6 +64,20 @@ export type LogisticsEstimate = {
   timing: string;
 };
 
+// The condition ticks asked of every item (backend/app/rules.py
+// CONDITION_ISSUES, PRD Annex A 5b). "minor" passes with a note on the card;
+// "review" needs an admin to sign off before anyone can request it;
+// "soft_review" is a review on a bed, sofa or chair and minor otherwise.
+export type ConditionIssueOption = {
+  value: string;
+  label: string;
+  short: string;
+  kind: "minor" | "review" | "soft_review";
+};
+export type Option = { value: string; label: string };
+// The condition scale (backend/app/scoring.py CONDITIONS).
+export type ConditionOption = { value: string; label: string; definition: string };
+
 type ServerFormConfig = {
   categoryLabels?: CategoryLabels;
   neighbourhoods?: string[];
@@ -73,6 +85,10 @@ type ServerFormConfig = {
   formFields?: Partial<FormConfig>;
   logisticsEstimates?: LogisticsEstimate[];
   helpWhatsapp?: string;
+  conditionIssues?: ConditionIssueOption[];
+  conditionIssueTextMax?: number;
+  conditionOptions?: ConditionOption[];
+  pestTreatment?: Option[];
 };
 
 type FormConfigContextValue = {
@@ -89,6 +105,10 @@ type FormConfigContextValue = {
   logisticsEstimates: LogisticsEstimate[];
   // The team's WhatsApp number for the Help page; "" when not configured.
   helpWhatsapp: string;
+  conditionIssues: ConditionIssueOption[];
+  conditionIssueTextMax: number;
+  conditionOptions: ConditionOption[];
+  pestTreatment: Option[];
   configLoading: boolean;
 };
 
@@ -107,6 +127,11 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
   );
   const [logisticsEstimates, setLogisticsEstimates] = useState<LogisticsEstimate[]>([]);
   const [helpWhatsapp, setHelpWhatsapp] = useState("");
+  const [conditionIssues, setConditionIssues] = useState<ConditionIssueOption[]>([]);
+  const [conditionIssueTextMax, setConditionIssueTextMax] = useState(300);
+  // The built-in copy until the server's arrives (common/donationSpec.ts).
+  const [conditionOptions, setConditionOptions] = useState<ConditionOption[]>([...CONDITION_OPTIONS]);
+  const [pestTreatment, setPestTreatment] = useState<Option[]>([]);
   const [configLoading, setConfigLoading] = useState(true);
 
   useEffect(() => {
@@ -116,6 +141,10 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
       .then((data) => {
         if (!mounted) return;
         if (data.helpWhatsapp) setHelpWhatsapp(data.helpWhatsapp);
+        if (data.conditionIssues) setConditionIssues(data.conditionIssues);
+        if (data.conditionIssueTextMax) setConditionIssueTextMax(data.conditionIssueTextMax);
+        if (data.conditionOptions?.length) setConditionOptions(data.conditionOptions);
+        if (data.pestTreatment) setPestTreatment(data.pestTreatment);
         if (data.categoryLabels) setCategoryLabels(data.categoryLabels);
         if (data.neighbourhoods) setNeighbourhoods(data.neighbourhoods);
         if (data.initialDraft) setInitialDraft(data.initialDraft);
@@ -167,6 +196,10 @@ export function FormConfigProvider({ children }: { children: ReactNode }) {
         initialDraft,
         logisticsEstimates,
         helpWhatsapp,
+        conditionIssues,
+        conditionIssueTextMax,
+        conditionOptions,
+        pestTreatment,
         configLoading,
       }}
     >

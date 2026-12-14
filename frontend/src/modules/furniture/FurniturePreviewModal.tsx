@@ -1,120 +1,67 @@
-import type { Furniture } from "../../common/dto/FurnitureDTO";
-import StatusBadge from "../../common/components/StatusBadge";
+// The individual furniture page as the donor will see it once submitted (PRD
+// EPIC 1 Annex B): photo, item header and sub-header, status, match details and
+// the details table, with a dash for any blank answer. The donor form shows it
+// live beside the form, or as its own view on a phone ("See preview"), and the
+// donor's furniture page uses the same table.
 
-type Props = {
-  item: Furniture;
-  onClose: () => void;
-};
+import { useFormConfig } from "../../app/FormConfigContext";
+import { CONDITION_ISSUE_FALLBACK } from "../../common/donationSpec";
+import {
+  annexDetails,
+  itemHeader,
+  itemSubHeader,
+  type HeaderItem,
+} from "../../common/furnitureHeader";
 
-export default function FurniturePreviewModal({
-  item,
-  onClose,
-}: Props) {
-  const primaryPhoto =
-    item.photos?.find((photo) => photo.isPrimary) ??
-    item.photos?.[0];
-
-  const dimensions = item.dimensionsCm;
-
-  const dimensionLabel =
-    dimensions?.width != null &&
-    dimensions?.height != null &&
-    dimensions?.depth != null
-      ? `${dimensions.width} x ${dimensions.height} x ${dimensions.depth} cm`
-      : null;
-
+export function AnnexDetailsTable({ item }: { item: HeaderItem }) {
+  const { conditionIssues } = useFormConfig();
+  const labels = new Map(
+    (conditionIssues.length ? conditionIssues : CONDITION_ISSUE_FALLBACK).map((issue) => [issue.value, issue.label]),
+  );
   return (
-    <div
-      className="modal-backdrop"
-      onClick={onClose}
-    >
-      <div
-        className="furniture-modal"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <button
-          className="modal-close"
-          onClick={onClose}
-          aria-label="Close"
-        >
-          X
-        </button>
-
-        {primaryPhoto && (
-          <img
-            src={primaryPhoto.url}
-            alt={item.title}
-            className="furniture-modal-image"
-          />
-        )}
-
-        <div className="furniture-modal-content">
-          <div className="furniture-modal-heading">
-            <div>
-              <h2>{item.title}</h2>
-
-              <p>
-                {item.subcategory ?? item.category}
-              </p>
-            </div>
-
-            <StatusBadge status={item.status} />
-          </div>
-
-          <p>
-            {item.location?.district ?? "ReFurbish network"}
-          </p>
-
-          {item.conditionNotes && (
-            <p>{item.conditionNotes}</p>
-          )}
-
-          <div className="furniture-modal-details">
-            {dimensionLabel && (
-              <DetailRow
-                label="Dimensions"
-                value={dimensionLabel}
-              />
-            )}
-
-            <DetailRow
-              label="Quantity"
-              value={String(item.quantity)}
-            />
-
-            <DetailRow
-              label="Availability"
-              value={item.collection?.availability?.join(", ")}
-            />
-
-            <DetailRow
-              label="Delivery"
-              value={
-                item.collection?.donorCanDeliver
-                  ? "Delivery available"
-                  : "Collection required"
-              }
-            />
-          </div>
-        </div>
-      </div>
-    </div>
+    <table className="annex-details">
+      <tbody>
+        {annexDetails(item, labels).map((row) => (
+          <tr key={row.label}>
+            <th scope="row">{row.label}</th>
+            <td>{row.value}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
-function DetailRow({
-  label,
-  value,
+export default function FurniturePreview({
+  item,
+  photoUrl,
+  photoCount,
 }: {
-  label: string;
-  value?: string;
+  item: HeaderItem;
+  photoUrl?: string;
+  photoCount?: number;
 }) {
-  if (!value) return null;
-
   return (
-    <div className="detail-row">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
+    <article className="furniture-preview">
+      {photoUrl ? (
+        <img className="furniture-preview-photo" src={photoUrl} alt="" />
+      ) : (
+        <div className="furniture-preview-photo empty">No photo yet</div>
+      )}
+      {photoCount !== undefined && <p className="field-hint">{photoCount} photo{photoCount === 1 ? "" : "s"}</p>}
+      <h2>{itemHeader(item)}</h2>
+      <p className="furniture-preview-sub">{itemSubHeader(item) || "—"}</p>
+      <dl className="furniture-preview-status">
+        <div>
+          <dt>Status</dt>
+          <dd>Submitted</dd>
+        </div>
+        <div>
+          <dt>Match details</dt>
+          <dd>We are looking for a match. Stay tuned!</dd>
+        </div>
+      </dl>
+      <AnnexDetailsTable item={item} />
+    </article>
   );
 }

@@ -27,9 +27,25 @@ SOCIAL_WORKER_PROFILES = lifecycle.PROFILES
 
 # {title}, {org} and {link} are filled in by compose().
 DONOR_MESSAGES = {
+    # SC-19: a social worker needs one more answer before requesting the item.
+    "clarification_request": (
+        "A household may be able to use your {title}. Before a social worker can "
+        "request it, could you answer one question?\n\n{question}\n\n"
+        "You can answer on your donation page: {link}"
+    ),
     "submitted": (
         "Thanks for submitting your {title}! 🛋️\n"
         "We will let you know when we have a match.\n\nTrack it here: {link}"
+    ),
+    # A saved draft submitted later (PRD EPIC 2).
+    "submit": (
+        "Thanks for submitting your {title}! 🛋️\n"
+        "We will let you know when we have a match.\n\nTrack it here: {link}"
+    ),
+    # PRD EPIC 2: the deliver-by date passed before the item was delivered.
+    "expire": (
+        "The deliver-by date for your {title} has passed, so we have cancelled the donation. "
+        "If it is still available, you can relist it with a new date: {link}"
     ),
     "approve": (
         "Your {title} is now listed, so social workers can find it for families in need. "
@@ -85,6 +101,11 @@ DONOR_MESSAGES = {
         "Your {title} has been matched with {org}, the next social worker on the waitlist.\n\n"
         "Please connect with the social worker within 5 days: {link}"
     ),
+    "accept_swap": (
+        "An update on your {title}: it will now go to another household that needs it "
+        "more urgently, supported by {org}. Please connect with the new social worker "
+        "within 5 days: {link}"
+    ),
     "thank_you": (
         "You received a thank-you note! 💚\n"
         "A family supported by {org} has sent you a note for your {title}.{quote}\n\n"
@@ -129,6 +150,10 @@ SOCIAL_WORKER_MESSAGES = {
         "The donor of the {title} did not connect within 5 days, so the match has closed. "
         "Your case's need is open again.\n\n{link}"
     ),
+    "expire": (
+        "The donor's deliver-by date for the {title} has passed, so the donation has been "
+        "cancelled. Your case's need is open again.\n\n{link}"
+    ),
     "waitlist_promoted": (
         "Good news! The {title} you are waiting for is now matched to your case. "
         "The donor has 5 days to connect with you on WhatsApp.\n\n{link}"
@@ -140,6 +165,24 @@ SOCIAL_WORKER_MESSAGES = {
     "waitlist_expired": (
         "Your waitlist request for the {title} has closed after 30 days without a match. "
         "You can find other furniture here: {link}"
+    ),
+    "request_swap": (
+        "Another social worker has a more urgent household that needs the {title} you "
+        "requested, and nothing else suitable is available for them. Could you let them "
+        "have it? Your case would be first in line if it comes back. Please accept or "
+        "decline within 3 days: {link}"
+    ),
+    "accept_swap": (
+        "Good news! The {title} has been handed over to your more urgent case. The donor "
+        "has 5 days to connect with you on WhatsApp.\n\n{link}"
+    ),
+    "decline_swap": (
+        "The social worker holding the {title} could not hand it over. You can join its "
+        "waitlist or look for other furniture: {link}"
+    ),
+    "lapse_swap": (
+        "Your swap request for the {title} closed without an answer. You can join its "
+        "waitlist or look for other furniture: {link}"
     ),
 }
 
@@ -165,7 +208,9 @@ def compose(entry, item, recipient_is_donor, web_origin):
     origin = (web_origin or "").rstrip("/")
     item_id = entry.get("furnitureId") or item.get("id")
     link = f"{origin}/donor/furniture/{item_id}" if recipient_is_donor else f"{origin}/workspace"
-    if not recipient_is_donor and entry.get("type") in ("rematch", "waitlist_closed", "waitlist_expired"):
+    if not recipient_is_donor and entry.get("type") in (
+        "rematch", "waitlist_closed", "waitlist_expired", "decline_swap", "lapse_swap"
+    ):
         link = f"{origin}/matches"
     return template.format(
         title=item.get("title") or "furniture",
@@ -173,6 +218,7 @@ def compose(entry, item, recipient_is_donor, web_origin):
         link=link,
         thanks=f"{origin}/thanks",
         quote=f'\n\n“{entry["note"]}”' if entry.get("note") else "",
+        question=entry.get("question") or "",
     )
 
 

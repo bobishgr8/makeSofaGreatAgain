@@ -110,14 +110,15 @@ function DonorProfileForm() {
             onChange={(event) => setForm({ ...form, address: event.target.value })}
           />
         </FormField>
-        <label>
-          <input
-            type="checkbox"
-            checked={form.contactAllowed}
-            onChange={(event) => setForm({ ...form, contactAllowed: event.target.checked })}
-          />{" "}
-          Send me updates about my donations on WhatsApp
-        </label>
+        <FormField label="Send me updates about my donations on WhatsApp?">
+          <select
+            value={form.contactAllowed ? "yes" : "no"}
+            onChange={(event) => setForm({ ...form, contactAllowed: event.target.value === "yes" })}
+          >
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </FormField>
         {message && <p className="muted-text">{message}</p>}
         <div className="actions">
           <Button type="submit" disabled={saving}>

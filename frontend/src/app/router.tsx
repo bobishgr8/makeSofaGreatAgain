@@ -11,7 +11,6 @@ import DonorDashboard from "../modules/donors/DonorDashboard";
 import DonationPage from "../modules/donors/DonationPage";
 import FurnitureDetail from "../modules/donors/FurnitureDetail";
 import CancelView from "../modules/donors/CancelView";
-import EditDetails from "../modules/donors/EditDetails";
 
 import SocialWorkerDashboard from "../modules/socialWorkers/SocialWorkerDashboard";
 import CaseForm from "../modules/socialWorkers/CaseForm";
@@ -95,8 +94,9 @@ export function AppRouter() {
       <Route
         path="/donor/furniture/:id/edit"
         element={
-          <ProtectedRoute roles={["donor"]}>
-            <EditDetails />
+          <ProtectedRoute roles={["donor", "admin"]}>
+            {/* PRD EPIC 2: edit in the full donor form (FurnitureForm edit mode). */}
+            <FurnitureForm />
           </ProtectedRoute>
         }
       />

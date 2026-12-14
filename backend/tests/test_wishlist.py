@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from wishlist import build_wishlist
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.wishlist import build_wishlist  # noqa: E402
 
 
 def make_case(**overrides):

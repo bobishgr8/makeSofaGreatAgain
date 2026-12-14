@@ -6,7 +6,6 @@ import StatusBadge from "../../../common/components/StatusBadge";
 import { formatDate } from "../../../common/dates";
 import { useFurnitureAction } from "../../../common/hooks/useFurnitureAction";
 import { whatsappLink } from "../../../common/notifications";
-import LogisticsEstimates from "../LogisticsEstimates";
 import { primaryPhoto, type StageViewProps } from "../useDonorFurniture";
 import { DetailsCard } from "./SubmittedView";
 
@@ -145,8 +144,6 @@ export default function MatchedView({ item, onChange }: StageViewProps) {
       )}
 
       {error && <p className="error-text">{error}</p>}
-
-      <LogisticsEstimates />
 
       <DetailsCard item={item} />
     </>

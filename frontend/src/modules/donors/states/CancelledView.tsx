@@ -1,7 +1,13 @@
+import { useState } from "react";
+
+import Button from "../../../common/components/Button";
+import FormField from "../../../common/components/FormField";
 import StatusBadge from "../../../common/components/StatusBadge";
-import { formatDate } from "../../../common/dates";
+import { api } from "../../../common/api";
+import { addDays, formatDate, todaySgt } from "../../../common/dates";
+import { MIN_COLLECTION_DAYS } from "../../../common/donationSpec";
 import type { CancelKind, FurnitureView } from "../../../common/dto/FurnitureDTO";
-import { primaryPhoto } from "../useDonorFurniture";
+import { primaryPhoto, type StageViewProps } from "../useDonorFurniture";
 import { DetailsCard } from "./SubmittedView";
 
 const CANCELLED_MESSAGES: Record<CancelKind, string> = {
@@ -10,9 +16,10 @@ const CANCELLED_MESSAGES: Record<CancelKind, string> = {
   removed: "Our team took this listing down.",
   no_match: "We couldn't find a match before your expected delivery date.",
   no_connect: "This match closed because we didn't hear from you within 5 days.",
+  deadline_passed: "The deliver-by date passed before the item was delivered, so we cancelled the donation.",
 };
 
-export default function CancelledView({ item }: { item: FurnitureView }) {
+export default function CancelledView({ item, onChange }: StageViewProps) {
   const photo = primaryPhoto(item);
   const kind = item.cancelKind ?? "donor";
   // The system's reasons are codes, not something a person wrote.
@@ -40,7 +47,49 @@ export default function CancelledView({ item }: { item: FurnitureView }) {
         </div>
       </div>
 
+      {item.allowedActions.includes("relist") && <RelistCard item={item} onChange={onChange} />}
+
       <DetailsCard item={item} />
     </>
+  );
+}
+
+// PRD EPIC 2: list a cancelled donation again, with a new deliver-by date.
+function RelistCard({ item, onChange }: { item: FurnitureView; onChange: (item: FurnitureView) => void }) {
+  const earliest = addDays(todaySgt(), MIN_COLLECTION_DAYS);
+  const [date, setDate] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function relist() {
+    if (!date || date < earliest) return setError(`Choose a date at least ${MIN_COLLECTION_DAYS} days from today.`);
+    setBusy(true);
+    setError("");
+    try {
+      onChange(
+        await api<FurnitureView>(`/api/furniture/${item.id}/actions/relist`, {
+          method: "POST",
+          body: JSON.stringify({ expected_status: item.status, expectedDeliveryDate: date }),
+        }),
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "We could not relist this donation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="relist-card">
+      <h2>Still have the item?</h2>
+      <p>List it again with a new deliver-by date. It will be checked by our team before it is shown.</p>
+      <FormField label="New deliver-by date">
+        <input type="date" min={earliest} value={date} onChange={(event) => setDate(event.target.value)} />
+      </FormField>
+      {error && <p className="error">{error}</p>}
+      <Button type="button" onClick={relist} disabled={busy}>
+        {busy ? "Relisting…" : "Relist with new date"}
+      </Button>
+    </section>
   );
 }
