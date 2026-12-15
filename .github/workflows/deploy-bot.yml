@@ -1,0 +1,96 @@
+name: Deploy bot (UAT)
+
+# Pushes to main that change whatsapp-bot/ install the new bot on the VM
+# (refurbish-bot, us-central1-a) with whatsapp-bot/deploy/install.sh, then wait
+# for /health to report WhatsApp connected. If it doesn't within 2 minutes, the
+# previous version is put back. .env and auth_state/ are never touched, so no
+# QR rescan is needed.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "whatsapp-bot/**"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_ID: refurbish-cb71d
+  ZONE: us-central1-a
+  VM: refurbish-bot
+  HEALTH_URL: https://136-115-161-85.sslip.io/health
+  WIF_PROVIDER: projects/748682132208/locations/global/workloadIdentityPools/github/providers/github-actions
+  DEPLOYER: github-deployer@refurbish-cb71d.iam.gserviceaccount.com
+  # One name per run, for the copy on the VM and for the rollback.
+  TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  deploy:
+    name: Deploy bot to the VM
+    runs-on: ubuntu-latest
+    environment: uat
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check the bot's syntax
+        run: node --check whatsapp-bot/index.js
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Copy the code to the VM
+        run: |
+          ssh_vm() { gcloud compute ssh "$VM" --zone "$ZONE" --project "$PROJECT_ID" --quiet --strict-host-key-checking=no --command "$1"; }
+          ssh_vm "mkdir -p /tmp/$TAG"
+          cd whatsapp-bot
+          gcloud compute scp index.js package.json package-lock.json deploy/install.sh "$VM:/tmp/$TAG/" \
+            --zone "$ZONE" --project "$PROJECT_ID" --quiet --strict-host-key-checking=no
+
+      - name: Install and restart
+        id: install
+        run: >-
+          gcloud compute ssh "$VM" --zone "$ZONE" --project "$PROJECT_ID" --quiet --strict-host-key-checking=no
+          --command "sudo bash /tmp/$TAG/install.sh /tmp/$TAG $TAG"
+
+      - name: Wait for WhatsApp to reconnect
+        run: |
+          for attempt in $(seq 1 24); do
+            if curl -fsS --max-time 5 "$HEALTH_URL" | grep -q '"connected":true'; then
+              echo "The bot is connected."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The bot did not reconnect to WhatsApp within 2 minutes."
+          exit 1
+
+      # Only undoes this run's install (install.sh checks the tag).
+      - name: Roll back
+        if: failure() && steps.install.outcome != 'skipped'
+        run: >-
+          gcloud compute ssh "$VM" --zone "$ZONE" --project "$PROJECT_ID" --quiet --strict-host-key-checking=no
+          --command "sudo bash /tmp/$TAG/install.sh --rollback $TAG"
+
+      - name: Clean up the copy on the VM
+        if: always()
+        continue-on-error: true
+        run: >-
+          gcloud compute ssh "$VM" --zone "$ZONE" --project "$PROJECT_ID" --quiet --strict-host-key-checking=no
+          --command "rm -rf /tmp/$TAG"

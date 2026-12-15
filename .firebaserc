@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "refurbish-cb71d"
+    "default": "refurbish-cb71d",
+    "uat": "refurbish-cb71d"
   }
 }

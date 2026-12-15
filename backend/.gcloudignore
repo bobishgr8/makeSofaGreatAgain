@@ -8,3 +8,6 @@ __pycache__/
 tests/
 scripts/
 *.json
+# Placeholder matching numbers, so the API starts without the private file.
+# The real settings come from MATCHING_SETTINGS_FILE (backend/app/matching_settings.py).
+!matching_settings.example.json

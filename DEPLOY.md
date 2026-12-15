@@ -1,6 +1,10 @@
 # Deploying Refurbish
 
-How the pieces run on the internet, for the private pilot:
+`refurbish-cb71d` is **UAT**: every push to `main` deploys there automatically (see
+"Automatic deploys" below). It doubles as the launch site if the site password is removed. Prod
+will be a separate Firebase/GCP project deployed from the same repository, later.
+
+How the pieces run on the internet:
 
 | Piece | Where | Address |
 |---|---|---|
@@ -123,11 +127,57 @@ gcloud run services update refurbish-api --region asia-southeast1 --project refu
 The laptop tunnel is no longer needed. A laptop backend can use the same `WHATSAPP_BOT_URL` and
 `WHATSAPP_BOT_SECRET`; both backends share one Firestore outbox, so whichever runs the jobs sends.
 
+## Automatic deploys (UAT)
+
+Two GitHub Actions workflows deploy every push to `main`. No key is stored in GitHub: they sign
+in to Google Cloud as `github-deployer@refurbish-cb71d.iam.gserviceaccount.com` through Workload
+Identity Federation, and the pool only trusts this repository (by id) on `main`.
+
+| Workflow | Runs on | Does |
+|---|---|---|
+| `.github/workflows/deploy-uat.yml` | push to `main` (not bot-only or docs-only pushes) | Backend tests on the Firestore emulator and the frontend build (`npm run build -- --mode uat`, config in `frontend/.env.uat`); only if both pass: `gcloud run deploy` the API, then `firebase deploy` Hosting, Firestore rules and indexes, Storage rules |
+| `.github/workflows/deploy-bot.yml` | push to `main` that changes `whatsapp-bot/` | Copies the code to the VM, runs `whatsapp-bot/deploy/install.sh` (keeps `.env` and `auth_state/`, so no QR rescan), waits for `/health` to say connected; if not within 2 minutes, puts the previous version back |
+
+Both can also be started by hand from the repository's Actions tab ("Run workflow").
+
+- **Rules in the repo win:** each deploy overwrites `firestore.rules`, `storage.rules` and the
+  indexes in `firestore.indexes.json`. Change them in the repo, not in the console.
+- **A broken API version never takes traffic:** Cloud Run only switches to a revision that starts,
+  so a crash fails the workflow and the previous version keeps serving.
+- **Roll back the API:** `gcloud run revisions list --service refurbish-api --region asia-southeast1 --project refurbish-cb71d`,
+  then `gcloud run services update-traffic refurbish-api --to-revisions <revision>=100 --region asia-southeast1 --project refurbish-cb71d`.
+  The next push sends traffic to the newest revision again.
+- **Roll back the web app:** Firebase console, Hosting, release history, "Roll back".
+- **Matching settings:** the API ships `backend/matching_settings.example.json` (placeholder numbers,
+  allowed through `backend/.gcloudignore`): matching works but rankings are not the real ones. For the
+  real ones, store the private file as a secret, mount it on the service and set `MATCHING_SETTINGS_FILE`
+  to its path.
+
+**One-time setup** (once per project; prod repeats it):
+
+```
+gcloud services enable iamcredentials.googleapis.com sts.googleapis.com oslogin.googleapis.com --project refurbish-cb71d
+gcloud iam service-accounts create github-deployer --project refurbish-cb71d --display-name "GitHub Actions deployer (UAT)"
+```
+
+Project roles for `github-deployer`: `run.sourceDeveloper`, `serviceusage.serviceUsageConsumer`,
+`logging.viewer`, `firebasehosting.admin`, `firebaserules.admin`, `datastore.indexAdmin`,
+`firebase.viewer`, `compute.viewer` (`gcloud projects add-iam-policy-binding refurbish-cb71d --member serviceAccount:github-deployer@refurbish-cb71d.iam.gserviceaccount.com --role roles/<role>`).
+Also `iam.serviceAccountUser` on `748682132208-compute@developer.gserviceaccount.com` (the API's and
+the VM's runtime account), and `compute.osAdminLogin` on the `refurbish-bot` instance only, with OS
+Login turned on for that instance (`enable-oslogin=TRUE` metadata).
+
+```
+gcloud iam workload-identity-pools create github --location global --project refurbish-cb71d --display-name "GitHub Actions"
+gcloud iam workload-identity-pools providers create-oidc github-actions --location global --workload-identity-pool github --project refurbish-cb71d --issuer-uri https://token.actions.githubusercontent.com --attribute-mapping "google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" --attribute-condition "assertion.repository_id == '1323759236' && assertion.ref == 'refs/heads/main'"
+gcloud iam service-accounts add-iam-policy-binding github-deployer@refurbish-cb71d.iam.gserviceaccount.com --project refurbish-cb71d --role roles/iam.workloadIdentityUser --member "principalSet://iam.googleapis.com/projects/748682132208/locations/global/workloadIdentityPools/github/attribute.repository_id/1323759236"
+```
+
 ## Day to day
 
-- **Ship backend changes:** repeat step 4 (`gcloud run deploy ...`). Settings and secrets carry over,
-  so `gcloud run deploy refurbish-api --source backend --region asia-southeast1 --project refurbish-cb71d` is enough.
-- **Ship frontend changes:** repeat step 5.
+- **Ship changes:** push to `main`; the workflows above deploy them. By hand, if ever needed: step 4
+  (`gcloud run deploy refurbish-api --source backend --region asia-southeast1 --project refurbish-cb71d`;
+  settings and secrets carry over) and step 5.
 - **Change the site password:** `gcloud secrets versions add site-password --data-file=site-password.txt --project refurbish-cb71d`, then redeploy the API (it reads secrets at start). Everyone is asked for the new one.
 - **Open the site (remove the password):** `gcloud run services update refurbish-api --region asia-southeast1 --project refurbish-cb71d --remove-secrets SITE_PASSWORD`.
 - **API logs:** `gcloud run services logs read refurbish-api --region asia-southeast1 --project refurbish-cb71d`.

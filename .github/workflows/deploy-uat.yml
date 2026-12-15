@@ -1,0 +1,117 @@
+name: Deploy UAT
+
+# Every push to main is tested, then deployed to UAT (Firebase/GCP project
+# refurbish-cb71d): the API (Cloud Run), the web app (Firebase Hosting) and the
+# Firestore and Storage rules and indexes. Nothing deploys if a test or the
+# build fails, and Cloud Run only switches traffic to a new API version that
+# starts. The WhatsApp bot has its own workflow (deploy-bot.yml).
+#
+# Google Cloud access is Workload Identity Federation: no key is stored in
+# GitHub, and the pool only trusts this repository's main branch (DEPLOY.md).
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "whatsapp-bot/**"
+      - "**.md"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-uat
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_ID: refurbish-cb71d
+  REGION: asia-southeast1
+  SERVICE: refurbish-api
+  WIF_PROVIDER: projects/748682132208/locations/global/workloadIdentityPools/github/providers/github-actions
+  DEPLOYER: github-deployer@refurbish-cb71d.iam.gserviceaccount.com
+  # The bot's number for the landing page's WhatsApp buttons (PRD EPIC 10a).
+  BOT_WHATSAPP: "6589236156"
+
+jobs:
+  test:
+    name: Tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The Firestore emulator needs Java.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Backend tests (against the Firestore emulator)
+        run: >-
+          npx --yes firebase-tools@latest emulators:exec --only firestore --project demo-refurbish
+          "python -m unittest discover -s backend/tests"
+
+      - name: Frontend typecheck and build (UAT config, frontend/.env.uat)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build -- --mode uat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: frontend/dist
+          retention-days: 7
+
+  deploy:
+    name: Deploy to UAT
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: uat
+      url: https://refurbish-cb71d.web.app
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: frontend/dist
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      # First, so the web app never calls an API older than itself. Settings and
+      # secrets already on the service carry over.
+      - name: API (Cloud Run)
+        run: >-
+          gcloud run deploy "$SERVICE" --source backend --region "$REGION" --project "$PROJECT_ID"
+          --update-env-vars "BOT_WHATSAPP=$BOT_WHATSAPP" --quiet
+
+      - name: Web app, rules and indexes (Firebase)
+        run: >-
+          npx --yes firebase-tools@latest deploy
+          --only hosting,firestore:rules,firestore:indexes,storage
+          --project "$PROJECT_ID" --non-interactive
