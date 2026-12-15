@@ -142,8 +142,9 @@ Both can also be started by hand from the repository's Actions tab ("Run workflo
 
 - **Rules in the repo win:** each deploy overwrites `firestore.rules`, `storage.rules` and the
   indexes in `firestore.indexes.json`. Change them in the repo, not in the console.
-- **A broken API version never takes traffic:** Cloud Run only switches to a revision that starts,
-  so a crash fails the workflow and the previous version keeps serving.
+- **A broken API version never takes traffic:** the workflow deploys it with no traffic (tag
+  `candidate`), checks `/api/health` on the tag's address, and only then sends traffic to it. Cloud Run
+  alone is not enough: it calls a revision ready once gunicorn starts, even if every request crashes.
 - **Roll back the API:** `gcloud run revisions list --service refurbish-api --region asia-southeast1 --project refurbish-cb71d`,
   then `gcloud run services update-traffic refurbish-api --to-revisions <revision>=100 --region asia-southeast1 --project refurbish-cb71d`.
   The next push sends traffic to the newest revision again.

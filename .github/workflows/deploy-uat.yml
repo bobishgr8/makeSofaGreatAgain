@@ -104,11 +104,31 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       # First, so the web app never calls an API older than itself. Settings and
-      # secrets already on the service carry over.
-      - name: API (Cloud Run)
+      # secrets already on the service carry over. The new version starts with no
+      # traffic, under the "candidate" tag: Cloud Run calls a version ready once the
+      # server process starts, even if every request then fails (2026-12-15).
+      - name: API (Cloud Run), no traffic yet
         run: >-
           gcloud run deploy "$SERVICE" --source backend --region "$REGION" --project "$PROJECT_ID"
-          --update-env-vars "BOT_WHATSAPP=$BOT_WHATSAPP" --quiet
+          --update-env-vars "BOT_WHATSAPP=$BOT_WHATSAPP" --no-traffic --tag candidate --quiet
+
+      - name: Check the new API answers
+        run: |
+          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format json \
+            | jq -r '.status.traffic[] | select(.tag == "candidate") | .url')
+          echo "Checking $URL/api/health"
+          for attempt in $(seq 1 12); do
+            if curl -fsS --max-time 10 "$URL/api/health" | grep -q '"status":"ok"'; then
+              echo "The new API answers."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The new API version does not answer /api/health; traffic stays on the previous version."
+          exit 1
+
+      - name: Send traffic to the new API
+        run: gcloud run services update-traffic "$SERVICE" --to-latest --region "$REGION" --project "$PROJECT_ID" --quiet
 
       - name: Web app, rules and indexes (Firebase)
         run: >-
