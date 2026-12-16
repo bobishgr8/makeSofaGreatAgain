@@ -8,10 +8,10 @@ import { Link } from "react-router-dom";
 import Card from "../../common/components/Card";
 import { formatDate } from "../../common/dates";
 import type { WishlistItem } from "../../common/dto/WishlistItemDTO";
-import { SUBTYPES } from "../socialWorkers/CaseForm";
+import { subtypeLabel } from "../../common/caseSpec";
 
 export function wishName(item: WishlistItem, categoryLabels: Record<string, string>): string {
-  const type = item.subtype ? SUBTYPES[item.category]?.find(([key]) => key === item.subtype)?.[1] : null;
+  const type = item.subtype && item.subtype !== "either" && item.subtype !== item.category ? subtypeLabel(item.category, item.subtype) : null;
   const name = type ?? categoryLabels[item.category] ?? item.category;
   return name.charAt(0).toUpperCase() + name.slice(1);
 }

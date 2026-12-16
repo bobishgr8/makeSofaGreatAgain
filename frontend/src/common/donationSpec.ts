@@ -145,6 +145,9 @@ const hasMattress = (type: string) => type === "Mattress only" || type === "Bed 
 const willDisassemble = ({ details }: QuestionContext) =>
   typeof details.disassembly === "string" && details.disassembly.startsWith("Yes");
 
+// Pet and smoking history matter for soft furnishings only (PRD EPIC 1).
+export const ENVIRONMENT_CATEGORIES = ["sofa", "chair", "bed"];
+
 export const HALAL_QUESTION: Question = {
   key: "halal",
   label: "Is the item halal?",
@@ -302,13 +305,6 @@ export const CATEGORY_SPECS: Record<string, CategorySpec> = {
         options: ["Yes", "No", "Not required / straightforward"],
         showIf: (context) => hasFrame(context.itemType) && willDisassemble(context),
       },
-      // Not in Annex A, kept because the matcher's base-height rule reads it
-      // (the transfer height for a wheelchair user: not the headboard).
-      {
-        key: "baseHeightCm", label: "Height from the floor to the top of the bed base", kind: "number",
-        unit: "cm", min: 1, max: 150, allowNotSure: true, optional: true, forMatching: true,
-        showIf: ({ itemType }) => hasFrame(itemType),
-      },
       { key: "powerPlug", label: "Power plug?", kind: "choice", options: YES_NO, optional: true },
     ],
   },
@@ -391,7 +387,8 @@ export function questionsFor(
       out.push(question);
     }
   }
-  if (categories.length) out.push(HALAL_QUESTION);
+  // PRD EPIC 1: the halal question is for fridges only (food storage).
+  if (categories.includes("fridge")) out.push(HALAL_QUESTION);
   return out;
 }
 

@@ -16,18 +16,22 @@ export default function ProtectedRoute({
   const { user, loading } = useAuth();
   const location = useLocation();
 
-  const [authorized, setAuthorized] =
-    useState<boolean | null>(null);
+  // The decision is kept with the user it was made for. While Firebase is
+  // still restoring the session the user is null; a "no" from then must not
+  // be applied to the user who loads a moment later (it sent approved
+  // social workers to /unauthorized on a page reload).
+  const [decision, setDecision] = useState<{ uid: string; ok: boolean } | null>(null);
 
   useEffect(() => {
     let mounted = true;
+    if (loading || !user) return;
+    const current = user;
+    // Same answer, same object: `roles` is a new array each render, so a new
+    // object here would re-render and re-run this effect without end.
+    const decide = (uid: string, ok: boolean) =>
+      setDecision((previous) => (previous && previous.uid === uid && previous.ok === ok ? previous : { uid, ok }));
 
     async function checkAuthorization() {
-      if (!user) {
-        if (mounted) setAuthorized(false);
-        return;
-      }
-
       try {
         // Claims (role, approval) live in the ID token, which Firebase caches
         // for up to an hour. When the cached token says no, fetch a fresh one
@@ -41,19 +45,17 @@ export default function ProtectedRoute({
           return !(requireApproval && role === "social_worker" && approval !== "approved");
         };
 
-        let ok = allowed((await user.getIdTokenResult()).claims);
-        if (!ok) ok = allowed((await user.getIdTokenResult(true)).claims);
+        let ok = allowed((await current.getIdTokenResult()).claims);
+        if (!ok) ok = allowed((await current.getIdTokenResult(true)).claims);
 
-        if (mounted) setAuthorized(ok);
+        if (mounted) decide(current.uid, ok);
       } catch (err) {
         console.error(
           "Authorization check failed:",
           err,
         );
 
-        if (mounted) {
-          setAuthorized(false);
-        }
+        if (mounted) decide(current.uid, false);
       }
     }
 
@@ -62,9 +64,9 @@ export default function ProtectedRoute({
     return () => {
       mounted = false;
     };
-  }, [user, roles, requireApproval]);
+  }, [user, loading, roles, requireApproval]);
 
-  if (loading || authorized === null) {
+  if (loading) {
     return <div>Loading...</div>;
   }
 
@@ -79,8 +81,12 @@ export default function ProtectedRoute({
     );
   }
 
+  if (!decision || decision.uid !== user.uid) {
+    return <div>Loading...</div>;
+  }
+
   // Authenticated but insufficient permissions
-  if (!authorized) {
+  if (!decision.ok) {
     return <Navigate to="/unauthorized" replace />;
   }
 

@@ -318,12 +318,20 @@ class FurnitureApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
 
     def create_case(self, headers, **overrides):
+        from app.validation import today_sgt
+
         body = {
             "household": {"summary": "Parent with two children"},
             "location": {"city": "ReFurbish", "district": "Tampines"},
             "priority": "standard",
             "needs": [{"category": "storage"}],
             **overrides,
+            # A new case needs a delivery address and a needed-by date (EPIC 5a).
+            "delivery": {
+                "address": {"block": "123", "street": "Tampines Street 11", "postalCode": "521123"},
+                "deliverBy": (today_sgt() + timedelta(days=30)).isoformat(),
+                **overrides.get("delivery", {}),
+            },
         }
         response = self.client.post("/api/cases", json=body, headers=headers)
         self.assertEqual(response.status_code, 201, response.get_json())
@@ -551,6 +559,42 @@ class FurnitureApiTests(unittest.TestCase):
         self.assertEqual(donor["status"], "withdrawn")
         self.assertEqual(donor["cancelKind"], "no_connect")
         self.assertEqual(self.stored_case(case["id"])["fulfilment"], {})
+
+    def test_request_form_case_is_stored_and_address_stays_private(self):
+        """PRD EPIC 5a: the request form's payload, as CaseForm.tsx sends it."""
+        self.set_profile(self.sw())
+        case = self.create_case(
+            self.sw(),
+            household={"summary": "Family of five, no washer", "petFree": "not_needed", "smokeFree": "not_needed"},
+            needs=[{
+                "category": "washing_machine", "subtype": "front_load", "alternatives": ["top_load"], "quantity": 1,
+                "laundryUsers": "5-6", "highVolume": "yes", "loadKg": {"min": 11, "max": 12},
+                "powerSocket": "yes", "waterInlet": "yes", "drainage": "not_sure", "mustWork": True,
+                "space": {"measured": True, "basis": "gross", "width": 65, "depth": 80, "height": 100,
+                          "roomToOpen": "yes", "roomToOpenCm": 60},
+            }],
+            delivery={"access": "lift", "floor": 9, "difficulties": ["narrow_corridor"],
+                      "address": {"block": "456", "street": "Bedok North Ave 1", "unit": "#09-12", "postalCode": "460456"},
+                      "door": {"type": "single"}},
+        )
+        stored = self.stored_case(case["id"])
+        need = stored["needs"][0]
+        self.assertEqual(need["maxDimensionsCm"], {"width": 60, "depth": 65, "height": 100})
+        self.assertEqual(need["alternatives"], ["top_load"])
+        self.assertEqual(stored["delivery"]["address"]["unit"], "#09-12")
+        self.assertIs(stored["delivery"]["hasLift"], True)
+        self.assertEqual(stored["location"]["postalCode"], "460456")
+        wishlist = json.dumps(self.client.get("/api/cases/wishlist").get_json())
+        for private in ("Bedok North", "460456", "#09-12"):
+            self.assertNotIn(private, wishlist)
+
+    def test_request_needs_an_address_and_a_date(self):
+        self.set_profile(self.sw())
+        body = {"household": {"summary": "x"}, "location": {}, "priority": "standard",
+                "needs": [{"category": "sofa"}], "delivery": {"deliverBy": "2099-01-01"}}
+        response = self.client.post("/api/cases", json=body, headers=self.sw())
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("address", response.get_json()["error"].lower())
 
     def test_case_is_locked_while_matched(self):
         _, case = self.matched()

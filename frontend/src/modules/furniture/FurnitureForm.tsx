@@ -33,6 +33,7 @@ import {
   BRAND_MAX,
   CONDITION_FOOTNOTE,
   MAX_PHOTOS,
+  ENVIRONMENT_CATEGORIES,
   MIN_COLLECTION_DAYS,
   MIN_PHOTOS,
   missingDetail,
@@ -215,6 +216,9 @@ export default function FurnitureForm() {
   const categories = draft.categories.filter((category) => category !== OTHER_CATEGORY);
   const mainCategory = categories[0] ?? "";
   const choseOthers = draft.categories.includes(OTHER_CATEGORY);
+  const asksEnvironment = categories.some((category) => ENVIRONMENT_CATEGORIES.includes(category));
+  const asksPets = config.petHousehold && asksEnvironment;
+  const asksSmoking = config.smokingHousehold && asksEnvironment;
 
   // The item type for each category, with "Others" replaced by the donor's words.
   const itemTypes = useMemo(() => {
@@ -367,7 +371,7 @@ export default function FurnitureForm() {
         });
         if (badNumber)
           return `${badNumber.label} must be between ${badNumber.min ?? 0} and ${badNumber.max ?? "any"}.`;
-        if ((config.petHousehold && !draft.petHousehold) || (config.smokingHousehold && !draft.smokingHousehold))
+        if ((asksPets && !draft.petHousehold) || (asksSmoking && !draft.smokingHousehold))
           return "Tell us whether the item has been in a home with pets or smoking.";
         return "";
       }
@@ -492,8 +496,8 @@ export default function FurnitureForm() {
       safety: {
         donorConfirmedSafe: draft.safeToUse,
         offeredFree: draft.offeredFree,
-        petHousehold: draft.petHousehold || null,
-        smokingHousehold: draft.smokingHousehold || null,
+        petHousehold: (asksPets && draft.petHousehold) || null,
+        smokingHousehold: (asksSmoking && draft.smokingHousehold) || null,
       },
       expectedDeliveryDate: draft.expectedDeliveryDate || undefined,
       deliveryCostAcknowledged: draft.deliveryCostAcknowledged,
@@ -933,7 +937,7 @@ export default function FurnitureForm() {
                     onOtherChange={(value) => question.otherKey && updateDetail(question.otherKey, value)}
                   />
                 ))}
-                {config.petHousehold && (
+                {asksPets && (
                   <SelectField
                     label="Household environment: pets"
                     value={draft.petHousehold}
@@ -945,7 +949,7 @@ export default function FurnitureForm() {
                     required
                   />
                 )}
-                {config.smokingHousehold && (
+                {asksSmoking && (
                   <SelectField
                     label="Household environment: smoking"
                     value={draft.smokingHousehold}

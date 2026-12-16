@@ -25,6 +25,7 @@ from .access import (  # noqa: F401  (re-exported: tests and callers use rules.*
     opening_spare, raw_short,
 )
 from .scoring import CONDITIONS, category_key, item_for_case, need_for, normalise_condition, with_footprint
+from . import case_spec as spec
 from .matching_settings import SETTINGS as _S
 from .validation import NEEDS_REPAIR_KEY
 
@@ -289,6 +290,18 @@ def stairs_access(item, case, need, today):
     if category_key(item) not in LARGE:
         return None
     delivery = case.get("delivery") or {}
+    difficulties = delivery.get("difficulties") or []
+    notes = {"stairs": "Stairs on the way in", "narrow_corridor": "Narrow corridor on the way in",
+             "not_sure": "Not known whether delivery is difficult"}
+    hard = [notes[d] for d in difficulties if d in notes]
+    result = stairs_lift_check(delivery)
+    if hard:
+        extra = check("stairs_access", ELIGIBLE, "; ".join(hard) + ". Confirm access and movers")
+        return [result, extra] if result else extra
+    return result
+
+
+def stairs_lift_check(delivery):
     lift = delivery.get("hasLift")
     if lift is True:
         return None
@@ -342,6 +355,8 @@ def footprint_margin(item_size, space):
 @rule
 def size(item, case, need, today):
     """SC-09, SC-10, SC-14, SC-24: the item against the space it must fit in."""
+    if need.get("spaceMeasured") is False:
+        return check("size", ELIGIBLE, "The space has not been measured yet. Confirm it fits before delivery")
     space = need.get("maxDimensionsCm") or {}
     if not (_number(space.get("width")) and _number(space.get("depth"))):
         return None  # the case gave no space: nothing to check against
@@ -353,6 +368,9 @@ def size(item, case, need, today):
     room = f"{_cm(space['width'])} x {_cm(space['depth'])}"
     if margin < 0:
         return check("size", INELIGIBLE, f"Too big for the space: {footprint} vs {room}")
+    height, max_height = _number(item_size.get("height")), _number(space.get("height"))
+    if height and max_height and height > max_height:
+        return check("size", INELIGIBLE, f"Too tall for the space: {_cm(height)} vs {_cm(max_height)}")
     approximate = item.get("dimensionsApproximate")
     if margin < APPROXIMATE_MARGIN_CM and approximate is True:
         return check("size", ELIGIBLE,
@@ -476,7 +494,10 @@ def _day(value):
 @rule
 def halal(item, case, need, today):
     """SC-08, SC-19: a halal requirement is checked against the donor's answer,
-    and halal status is never inferred."""
+    and halal status is never inferred. Fridges only: the donor form asks no
+    one else (PRD EPIC 1, F03)."""
+    if category_key(item) != "fridge":
+        return None
     required = asked(need, "halalRequired")
     if required is ABSENT:
         return not_checked("halal", "halal requirement")
@@ -484,10 +505,13 @@ def halal(item, case, need, today):
         return None
     answer = _details(item).get("halal")
     if answer == "Halal":
-        return None
+        # F03: the donor's own word, not a certification.
+        return check("halal", ELIGIBLE, "Donor says it was only used for halal food (self-reported, not certified)")
     if answer == "Non-halal":
-        return check("halal", INELIGIBLE, "The household needs a halal item; the donor says it is non-halal")
-    return check("halal", INELIGIBLE, "The household needs a halal item; the donor has not confirmed it is halal")
+        return check("halal", INELIGIBLE, "The household needs an item only used for halal food; the donor says it is non-halal")
+    # Unknown is a question, never an automatic pass or fail (PRD EPIC 5a).
+    return admin("halal", "The household needs an item only used for halal food; the donor has not confirmed. "
+                          "Admin to ask the donor")
 
 
 APPLIANCE_COVERS = {
@@ -511,40 +535,53 @@ def item_subtype(item):
     return re.sub(r"[\s\-/]+", "_", text) or None
 
 
+def subtype_label(key):
+    return SUBTYPE_LABELS.get(key) or (key or "").replace("_", " ")
+
+
 @rule
 def subtype(item, case, need, today):
-    """SC-31, SC-32: washer vs dryer, cabinet vs bookshelf. One category on the
-    form is fine for browsing, not for eligibility."""
+    """SC-31, SC-32 and EPIC 5a Q02 / Q05: the type the household needs, or one
+    of the other types it said it would accept. A bed's type is its parts
+    (components); a fan has one type."""
     category = category_key(item)
-    if category not in ("washing_machine", "storage"):
+    if category in ("bed", "standing_fan"):
         return None
     wanted = asked(need, "subtype")
     if wanted is ABSENT:
-        return not_checked("subtype", "type needed")
+        return not_checked("subtype", "type needed") if category in ("washing_machine", "storage") else None
     if wanted in (None, "either"):
         return None
+    alternatives = asked(need, "alternatives")
+    accepted = {wanted, *(alternatives if isinstance(alternatives, list) else [])}
     offered = item_subtype(item)
-    wanted_label = SUBTYPE_LABELS.get(wanted, wanted)
+    wanted_label = subtype_label(wanted)
+    if alternatives not in (ABSENT, None) and alternatives:
+        wanted_label += " (or " + ", ".join(subtype_label(a) for a in alternatives) + ")"
     if category == "washing_machine":
         covers = APPLIANCE_COVERS.get(offered)
         if covers is None:
             return admin("subtype",
                          f"The household needs a {wanted_label}; the donor has not said which type this is. "
                          "Admin to ask the donor")
-        if wanted not in covers:
+        if not covers & accepted:
             return check(
                 "subtype", INELIGIBLE,
-                f"Wrong appliance type: a {SUBTYPE_LABELS.get(offered, offered)} does not fill a {wanted_label} need",
+                f"Wrong appliance type: a {subtype_label(offered)} does not fill a {wanted_label} need",
             )
         return None
-    if offered == wanted:
+    if offered in accepted:
         return None
-    offered_label = SUBTYPE_LABELS.get(offered, item.get("subcategory") or "item of another type")
-    return check(
-        "subtype", ELIGIBLE,
-        f"Not an exact match: a {offered_label} offered for a {wanted_label} request. "
-        "Confirm the household would accept it",
-    )
+    offered_label = SUBTYPE_LABELS.get(offered) or item.get("subcategory") or "item of another type"
+    known = spec.SUBTYPES.get(category, ())
+    if alternatives is ABSENT or spec.OTHERS in (wanted, offered) or offered not in known:
+        # An older case (no alternatives question), or a type outside the list.
+        return check(
+            "subtype", ELIGIBLE,
+            f"Not an exact match: a {offered_label} offered for a {wanted_label} request. "
+            "Confirm the household would accept it",
+        )
+    return check("subtype", INELIGIBLE, f"Wrong type: a {offered_label}; the household needs a {wanted_label}")
 
 
 COMPONENT_LABELS = {"frame": "frame", "mattress": "mattress", "chairs": "chairs"}
@@ -756,7 +793,7 @@ DOUBLE_LEAF_CM = 121.9
 DOOR_HEIGHT_CM = 213.4
 DOOR_THICKNESS_CM = 4.5
 DOOR_STOP_CM = 0  # frame-stop allowance: 0 until a real door is measured
-DOOR_TYPES = ("single", "double", "unknown")
+DOOR_TYPES = ("single", "double", "unknown", "others")
 BLOCK_PROFILES = {}
 
 MEASURED, STATED, BLOCK, ASSUMED = "measured", "stated", "block", "assumed"
@@ -779,6 +816,10 @@ def door_profile(case):
     door = delivery.get("door") or {}
     ceiling = _number(door.get("corridorCeilingCm"))
 
+    clear = _number(door.get("clearWidthCm"))
+    if clear is not None:
+        return {"width": clear, "height": _number(door.get("clearHeightCm")), "ceiling": ceiling,
+                "source": MEASURED, "label": f"{_cm(clear)} doorway"}
     if delivery.get("narrowEntrance") is True:
         width = _number(delivery.get("entranceWidthCm"))
         if width is None:
@@ -901,14 +942,16 @@ def _environment_rule(rule_name, case_key, item_key, noun, wanted):
         setting = asked(case.get("household") or {}, case_key)
         if setting is ABSENT:
             return not_checked(rule_name, f"{wanted} home")
-        if setting in (None, "not_needed"):
+        if setting in (None, "not_needed", "not_sure"):
             return None
         answer = environment_answer(item, item_key)
         if setting == "required":
             if answer == "yes":
                 return check(rule_name, INELIGIBLE, f"Family requires a {wanted} home")
             if answer is None:
-                return check(rule_name, INELIGIBLE, f"Family requires a {wanted} home; the donor has not said")
+                # Unknown needs review, not a false pass or a rejection (PRD EPIC 5a).
+                return admin(rule_name, f"Family requires a {wanted} home; the donor has not said. "
+                                        "Admin to ask the donor")
             return None
         # preferred
         if answer == "yes":
@@ -931,6 +974,182 @@ def rank_penalty(checks):
     return sum(c.get("rankPenalty", 0) for c in checks)
 
 
+# ---------- Rules on the EPIC 5a request form ----------
+
+
+def _offered_count(item):
+    """How many the listing offers: chairs count, else the item quantity."""
+    if category_key(item) == "chair":
+        count = _parse_number(_details(item).get("numberOfChairs"))
+        if count:
+            return int(count)
+    return int(_parse_number(item.get("quantity")) or 1)
+
+
+@rule
+def quantity(item, case, need, today):
+    """Q04: how many the household needs (a dining table's chairs are parts)."""
+    wanted = _number(need.get("quantity"))
+    if not wanted or wanted <= 1 or category_key(item) == "table":
+        return None
+    offered = _offered_count(item)
+    if offered >= wanted:
+        return None
+    partial = f"Partial: {offered} offered, the household needs {int(wanted)}"
+    if need.get("partialAcceptable") == "no":
+        return check("quantity", INELIGIBLE, f"{partial}; the household needs them all")
+    return check("quantity", ELIGIBLE, f"{partial}. Check a partial offer is acceptable")
+
+
+def _within(value, wanted, unit):
+    low, high = wanted.get("min"), wanted.get("max")
+    if low and value < low:
+        return f"{value:g} {unit}, smaller than the {low:g}{f'-{high:g}' if high else '+'} {unit} the household asked for"
+    if high and value > high:
+        return f"{value:g} {unit}, larger than the {f'{low:g}-' if low else 'up to '}{high:g} {unit} the household asked for"
+    return None
+
+
+@rule
+def capacity(item, case, need, today):
+    """L02 / F01: the load or fridge size the household asked for. A preference:
+    outside the range ranks lower, it does not hide the item."""
+    category = category_key(item)
+    key, detail, unit = {"washing_machine": ("loadKg", "capacityKg", "kg"),
+                         "fridge": ("litres", "capacityLitres", "litres")}.get(category, (None, None, None))
+    wanted = need.get(key) if key else None
+    if not isinstance(wanted, dict):
+        return None
+    value = _parse_number(_details(item).get(detail))
+    if value is None:
+        return check("capacity", ELIGIBLE, f"Capacity not given by the donor. Confirm it suits the household")
+    outside = _within(value, wanted, unit)
+    if outside:
+        return {**check("capacity", ELIGIBLE, f"Capacity {outside}"), "rankPenalty": PREFERENCE_PENALTY}
+    return None
+
+
+def _seats_offered(item):
+    details = _details(item)
+    text = str(details.get("seats") or details.get("persons") or "")
+    if text.lower().startswith("more than"):
+        return 11
+    match = re.match(r"\s*(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+@rule
+def seats(item, case, need, today):
+    """S01: the household's minimum seats (sofa, settee, bench, dining table)."""
+    wanted = _number(need.get("seatsMin"))
+    if not wanted or category_key(item) not in ("sofa", "table"):
+        return None
+    offered = _seats_offered(item)
+    if offered is None:
+        return check("seats", ELIGIBLE, f"The household needs seats for {int(wanted)}; the donor has not said how many")
+    if offered < wanted:
+        return check("seats", INELIGIBLE, f"Seats {offered}; the household needs at least {int(wanted)}")
+    return None
+
+
+def _mattress_size(item):
+    return spec.DONOR_MATTRESS.get(str(_details(item).get("mattressSize") or "").strip())
+
+
+def _same_size(size_key, measured):
+    width, length = spec.MATTRESS_CM[size_key]
+    tolerance = spec.MATTRESS_TOLERANCE_CM
+    return (abs(width - (measured.get("width") or width)) <= tolerance
+            and abs(length - (measured.get("length") or length)) <= tolerance)
+
+
+@rule
+def bed_size(item, case, need, today):
+    """B01 / B02 / S04: the bed or mattress size, a frame that takes the
+    household's mattress (or a mattress for its frame), and how many sleep on it."""
+    if category_key(item) != "bed":
+        return None
+    wanted, custom, existing = need.get("bedSize"), need.get("bedSizeCm"), need.get("existingSizeCm")
+    sleepers = _number(need.get("sleepers"))
+    if wanted in (None, "not_sure") and not existing and not sleepers:
+        return None
+    offered = _mattress_size(item)
+    if offered is None:
+        return admin("bed_size", "The bed's size is not known. Admin to ask the donor")
+    label = offered.replace("_", " ")
+    if wanted in spec.MATTRESS_CM and wanted != offered:
+        return check("bed_size", INELIGIBLE, f"{label.capitalize()} size; the household needs {wanted.replace('_', ' ')}")
+    if wanted == "custom" and isinstance(custom, dict) and not _same_size(offered, custom):
+        return check("bed_size", INELIGIBLE, f"{label.capitalize()} size does not match the custom size needed")
+    if isinstance(existing, dict) and existing and not _same_size(offered, existing):
+        what = "mattress" if need.get("subtype") == "bed_frame_only" else "frame"
+        return check("bed_size", INELIGIBLE,
+                     f"{label.capitalize()} size does not fit the household's {what} "
+                     f"({_cm(existing.get('width', 0))} x {_cm(existing.get('length', 0))})")
+    if sleepers and spec.SLEEPS[offered] < sleepers:
+        return check("bed_size", INELIGIBLE, f"A {label} bed sleeps {spec.SLEEPS[offered]}; {int(sleepers)} need to sleep on it")
+    return None
+
+
+@rule
+def opening(item, case, need, today):
+    """ST01: how the storage opens (hinged, sliding, drawers, open)."""
+    wanted = need.get("opening")
+    if category_key(item) != "storage" or wanted in (None, "any"):
+        return None
+    offered = spec.STORAGE_OPENING.get(item_subtype(item))
+    if offered is None:
+        return check("opening", ELIGIBLE, f"The household needs {wanted} doors or drawers. Confirm how it opens")
+    if offered != wanted:
+        return check("opening", INELIGIBLE, f"Opens with {offered}; the household needs {wanted}")
+    return None
+
+
+# Room needed in front to open or use the item (cm), by category: washer and
+# fridge doors swing out; storage doors and drawers come forward.
+OPENING_ROOM_CM = {"washing_machine": 50, "fridge": 60, "storage": 50}
+
+
+@rule
+def operating_space(item, case, need, today):
+    """Z02: fits closed but there is no room to open it."""
+    room = need.get("roomToOpen")
+    if room == "no":
+        return check("operating_space", ELIGIBLE,
+                     "Fits closed, but there may not be room to open or use it. Check the door or drawer direction")
+    needed = OPENING_ROOM_CM.get(category_key(item))
+    given = _number(need.get("roomToOpenCm"))
+    if needed and given and given < needed:
+        return check("operating_space", ELIGIBLE,
+                     f"Only {_cm(given)} in front to open it; about {_cm(needed)} is usual. Check before delivery")
+    return None
+
+
+@rule
+def utilities(item, case, need, today):
+    """L03 / L04 / L05: power socket, water and drainage, dryer venting."""
+    problems = []
+    for key, label in (("powerSocket", "power socket"), ("waterInlet", "water supply"),
+                       ("drainage", "drainage point"), ("dryerVentReady", "ventilation or drainage for the dryer")):
+        answer = need.get(key)
+        if answer == "no":
+            problems.append(f"no {label}")
+        elif answer == "not_sure":
+            problems.append(f"{label} not confirmed")
+    if not problems:
+        return None
+    return check("utilities", ELIGIBLE, "Where it will go: " + ", ".join(problems) + ". Arrange before installing")
+
+
+@rule
+def other_requirement(item, case, need, today):
+    """Q06: anything else essential, in the worker's words."""
+    text = need.get("otherRequirement")
+    if not text:
+        return None
+    return check("other_requirement", ELIGIBLE, f"The household also needs: \"{text}\". Check this item meets it")
+
+
 @rule
 def photo(item, case, need, today):
     """SC-27: the admin said at approval that the photo does not show the item
@@ -948,9 +1167,10 @@ RULE_ORDER = (
     # 1. Safety and health
     "condition_risk", "working", "pet_free", "smoke_free", "halal",
     # 2. Physical access
-    "size", "door_access", "lift_access", "stairs_access", "base_height",
+    "size", "door_access", "lift_access", "stairs_access", "base_height", "operating_space",
     # 3. Fitness for the need
-    "subtype", "components", "condition",
+    "subtype", "bed_size", "seats", "opening", "components", "quantity", "capacity", "condition",
+    "utilities", "other_requirement",
     # 4. Timing
     "time_window",
     # 5. Data trust
@@ -966,7 +1186,7 @@ RULES.sort(key=lambda fn: RULE_ORDER.index(fn.__name__))
 # it (the donor's page shows an answer box for those).
 
 DONOR_QUESTIONS = {
-    "halal": "Is this item halal?",
+    "halal": "Has this item only been used for halal food?",
     "working": "Is it working normally? If you can, please test it.",
     "base_height": "How high is the bed base, from the floor to the top of the base (in cm)?",
     "condition_risk": "Are there any stains, strong odours, mould or pests (including any history of bedbugs)?",
@@ -979,6 +1199,7 @@ DONOR_QUESTIONS = {
     "door_access": "Could you measure the item (width, depth and height, in cm), and can it be dismantled?",
     "lift_access": "Could you measure the item (width, depth and height, in cm), and can it be dismantled?",
     "condition": "What needs repairing, and is it still usable as it is?",
+    "bed_size": "What size is the mattress or bed: single, super single, queen or king?",
 }
 COMPONENT_QUESTIONS = {
     "bed": ("included", "What is included: the bed frame, the mattress or both?", ["Bed frame", "Mattress", "Both"]),
@@ -988,6 +1209,7 @@ DETAIL_ANSWERS = {
     "halal": ("halal", ["Halal", "Non-halal", "Not sure"]),
     "working": ("working", ["Yes", "Yes, with minor issues", "No", "Not sure"]),
     "base_height": ("baseHeightCm", None),  # a number in cm
+    "bed_size": ("mattressSize", ["Single", "Super Single", "Queen", "King"]),
 }
 
 

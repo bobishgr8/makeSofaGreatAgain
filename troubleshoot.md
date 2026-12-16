@@ -37,3 +37,13 @@
 - Cause: WhatsApp refuses clients that report an old web version, and the version built into Baileys 6.7.24 (the last 6.x) had gone stale. The bot also reconnected instantly on every close, so the refusals turned into a tight loop.
 - Fix: `whatsapp-bot/index.js` now asks `fetchLatestBaileysVersion()` for the current version on every connect (logs `Connecting as WhatsApp …`) and waits 2 s, 4 s, … up to 5 min between reconnects. The existing session reconnected without a new QR scan.
 - Watch for: Baileys 7 is the maintained line; if 405s return even with the fetched version, upgrade (breaking changes). When copying files to the VM, check the `gcloud compute scp` step succeeded before installing from `/tmp`: a stale `/tmp/index.js` from an earlier copy got installed once.
+
+## 2026-12-17: approved social workers sent to "This page isn't for your account" on reload
+- Symptom: opening or reloading a protected page directly (e.g. `/cases/new`) as an approved social worker redirected to `/unauthorized`; clicking through from the dashboard worked.
+- Cause: `ProtectedRoute` ran its claims check while Firebase was still restoring the session (user `null`), stored "not authorised", and rendered that stale answer as soon as the user arrived, before the check re-ran.
+- Fix: the decision is stored with the uid it was made for and only used for that user; until then the route shows "Loading…".
+
+## 2026-12-17: emulator tests fail with "Could not start Firestore Emulator, port taken"
+- Symptom: a second `firebase emulators:exec` run on Windows fails at once; port 8080 is held by a `java.exe`.
+- Cause: on Windows `emulators:exec` (and a stopped `emulators:start`) can leave the Firestore emulator's Java process running after the CLI exits.
+- Fix: find it with `netstat -ano | findstr :8080` and stop that PID (check it is the emulator's `java.exe` first). A full local stack that can't touch real data: `firebase emulators:start --only auth,firestore --project demo-refurbish`, the backend with `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIREBASE_PROJECT_ID=demo-refurbish FIREBASE_SERVICE_ACCOUNT=`, and the frontend with `VITE_USE_EMULATORS=1 VITE_FIREBASE_PROJECT_ID=demo-refurbish`.
